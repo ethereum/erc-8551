@@ -1,6 +1,6 @@
 # Sepolia fork suite
 
-`FlashProveD1.fork.t.sol` checks two real SP1 Groth16 proofs against the reference zkVM verifiers and SP1's verifier gateway on a Sepolia fork. It is not part of `make check`: it needs network access and fixture files that are not in git.
+`FlashProveD1.fork.t.sol` checks two real SP1 Groth16 proofs against the reference zkVM verifiers and `InferenceVerifierRouter`, calling SP1's Groth16 verifier `0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2` directly (not SP1's owner-managed gateway), on a Sepolia fork. It is not part of `make check`: it needs network access and fixture files that are not in git.
 
 ## Fixtures
 
@@ -17,9 +17,9 @@ The suite reads three files from `test-fork/fixtures/`. The folder is listed in 
 ## Run
 
 ```sh
-FOUNDRY_TEST=test-fork forge test --fork-url <sepolia rpc> --fork-block-number 12317159 -vv
+FOUNDRY_TEST=test-fork forge test --fork-url <sepolia rpc> --fork-block-number 12317755 -vv
 ```
 
-The last recorded run used block 12317159: 7 tests passed. Pinning a block needs an RPC that serves archive state; a public RPC without one only works without `--fork-block-number`.
+The last recorded run used block 12317755: 8 tests passed. Pinning a block needs an RPC that serves archive state; a public RPC without one only works without `--fork-block-number`.
 
 Without a Sepolia fork, or without all three fixtures, every test is reported as skipped.

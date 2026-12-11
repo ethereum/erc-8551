@@ -9,11 +9,13 @@ import {
     ZkVmWrappedVerifier
 } from "../src/reference/ZkVmWrappedVerifier.sol";
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
+import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "../test/utils/TestBase.sol";
 
 /// @dev Forge cheatcodes not declared in test/utils/TestBase.sol.
 interface IForkCheats {
     function skip(bool skipTest) external;
+    function cool(address target) external;
     function exists(string calldata path) external view returns (bool);
     function readFile(string calldata path) external view returns (string memory);
     function readFileBinary(string calldata path) external view returns (bytes memory);
@@ -27,17 +29,20 @@ interface ISekishoGate {
 
 /// @title FlashProveD1ForkTest
 /// @notice Verifies two SP1 Groth16 proofs of the VIAG aggregation guest (viag-flashprove-wrapper) with the
-/// reference zkVM verifiers against SP1's Sepolia verifier gateway. Both proofs reuse Lucid's four published
-/// FlashProve stage proofs for Sekisho Sepolia request D1 and were proved on one H100 with SP1 6.10.0 (CUDA).
-/// Run: `FOUNDRY_TEST=test-fork forge test --fork-url <sepolia rpc> --fork-block-number 12317159 -vv`
+/// reference zkVM verifiers and InferenceVerifierRouter against SP1's Sepolia Groth16 verifier. Both proofs reuse
+/// Lucid's four published FlashProve stage proofs for Sekisho Sepolia request D1 and were proved on one H100 with
+/// SP1 6.10.0 (CUDA).
+/// Run: `FOUNDRY_TEST=test-fork forge test --fork-url <sepolia rpc> --fork-block-number 12317755 -vv`
 /// (pinning a block needs an RPC that serves archive state).
 /// Without a Sepolia fork or without the fixtures in test-fork/fixtures/, every test is reported as skipped.
 /// @dev Expected claim fields are rebuilt here from their parts (request bytes, Lucid's modelId and
 /// configHash, the ivk file sha256 values in Lucid's SHA256SUMS), not copied from the guest output.
 contract FlashProveD1ForkTest is TestBase {
-    IZkVmVerifierGateway internal constant SP1_GATEWAY =
-        IZkVmVerifierGateway(0x397A5f7f3dBd538f23DE225B51f532c34448dA9B);
-    /// @dev Selector of SP1's v6.1.0 Groth16 verifier route, pinned so no other route can verify these proofs.
+    /// @dev SP1 Groth16 verifier v6.1.0 (selector 0x4388a21c), pinned directly. SP1's gateway at
+    /// 0x397A5f7f3dBd538f23DE225B51f532c34448dA9B routes by the proof's first 4 bytes and its owner can add routes.
+    IZkVmVerifierGateway internal constant SP1_VERIFIER =
+        IZkVmVerifierGateway(0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2);
+    /// @dev The same selector is also pinned in each adapter, so the descriptor's version is enforced on-chain.
     bytes4 internal constant SP1_SELECTOR = 0x4388a21c;
     ISekishoGate internal constant LUCID_D1_GATE = ISekishoGate(0x8Cf53Bd52C097400762A304d7f01784bE5a4c24F);
 
@@ -72,7 +77,7 @@ contract FlashProveD1ForkTest is TestBase {
     bool internal ready;
 
     function setUp() public {
-        bool onFork = block.chainid == 11155111 && address(SP1_GATEWAY).code.length != 0;
+        bool onFork = block.chainid == 11155111 && address(SP1_VERIFIER).code.length != 0;
         if (!onFork || !CHEATS.exists(REQUEST_FILE) || !CHEATS.exists(NATIVE_FILE) || !CHEATS.exists(WRAPPED_FILE)) {
             return;
         }
@@ -154,7 +159,7 @@ contract FlashProveD1ForkTest is TestBase {
     }
 
     function _native() internal returns (NativeValuesZkVmVerifier) {
-        return new NativeValuesZkVmVerifier(SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
+        return new NativeValuesZkVmVerifier(SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
     }
 
     /// @notice The independently rebuilt configHash and request reproduce Lucid's on-chain D1 claim digest.
@@ -211,28 +216,28 @@ contract FlashProveD1ForkTest is TestBase {
             "proof of the other variant"
         );
         NativeValuesZkVmVerifier wrongKey =
-            new NativeValuesZkVmVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
+            new NativeValuesZkVmVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
         _no(wrongKey, _digest(inp, out, 0), ev, "wrong program key");
         NativeValuesZkVmVerifier wrongModel = new NativeValuesZkVmVerifier(
-            SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR, keccak256("other model"), _policy(), keccak256("other model"), _policy()
+            SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, keccak256("other model"), _policy(), keccak256("other model"), _policy()
         );
         _no(wrongModel, _digest(inp, out, 0), ev, "other pinned model");
         NativeValuesZkVmVerifier wrongPolicy = new NativeValuesZkVmVerifier(
-            SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR, _model(), keccak256("other policy"), _model(), keccak256("other policy")
+            SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, _model(), keccak256("other policy"), _model(), keccak256("other policy")
         );
         _no(wrongPolicy, _digest(inp, out, 0), ev, "other pinned policy");
     }
 
     function test_WrappedVerifierAcceptsD1() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
         (bool ok, AssuranceClass cls) = v.verifyInference(_digest(_input(), _output(), 0), wrappedProof);
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies");
     }
 
     function test_WrappedVerifierNegativeControls() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
         bytes32 inp = _input();
         bytes32 out = _output();
         _no(v, _digest(inp, keccak256(abi.encodePacked(FLAG, END)), 0), wrappedProof, "FLAG output");
@@ -241,7 +246,7 @@ contract FlashProveD1ForkTest is TestBase {
         _no(v, _digest(inp, out, SOME_CONTEXT), wrappedProof, "other context");
         _no(v, _digest(inp, out, 0), _flipped(wrappedProof), "flipped proof byte");
         _no(v, _digest(inp, out, 0), nativeProof, "proof of the other variant");
-        ZkVmWrappedVerifier wrongKey = new ZkVmWrappedVerifier(SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier wrongKey = new ZkVmWrappedVerifier(SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR);
         _no(wrongKey, _digest(inp, out, 0), wrappedProof, "wrong program key");
     }
 
@@ -251,7 +256,7 @@ contract FlashProveD1ForkTest is TestBase {
     /// the caller forwards. Before the cap, it consumed 93,900,292 of 100,000,000 forwarded gas.
     function test_FlippedProofGasIsCapped() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
         bytes32 d = _digest(_input(), _output(), 0);
         bytes memory bad = _flipped(wrappedProof);
         uint256[3] memory caps = [uint256(3_000_000), 10_000_000, 100_000_000];
@@ -273,7 +278,7 @@ contract FlashProveD1ForkTest is TestBase {
     /// never reported invalid. Logs the lowest swept gas at which it verifies.
     function test_ValidProofUnderLowGasIsNeverReportedInvalid() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
         bytes32 d = _digest(_input(), _output(), 0);
         uint256 lowest;
         for (uint256 g = 60_000; g <= 1_100_000; g += 20_000) {
@@ -286,6 +291,69 @@ contract FlashProveD1ForkTest is TestBase {
         }
         emit log_named_uint("lowest swept gas that verifies", lowest);
         assertTrue(lowest != 0, "verifies somewhere in the sweep");
+    }
+
+    function _claim(bytes32 inp, bytes32 out, bytes32 context) internal pure returns (InferenceClaim memory) {
+        return InferenceClaim({
+            modelCommitment: _model(),
+            inputCommitment: inp,
+            outputCommitment: out,
+            policyCommitment: _policy(),
+            context: context
+        });
+    }
+
+    /// @notice The D1 proof verifies through `InferenceVerifierRouter` with the native verifier as the FlashProve
+    /// route, and fails once the route is revoked. The gas it logs is measured inside one test transaction and
+    /// undercounts cold access; per-transaction figures come from the Anvil rehearsal in deployments/11155111.json.
+    function test_RouterAcceptsD1ThroughNativeRoute() public {
+        if (!_requireSepoliaFork()) return;
+        bytes32 inp = _input();
+        bytes32 out = _output();
+        bytes32 d = _digest(inp, out, 0);
+        bytes memory sub = abi.encode(nativePublicValues, bytes32(0), nativeProof);
+        bytes memory ev = abi.encode(_claim(inp, out, 0), sub);
+
+        NativeValuesZkVmVerifier direct = _native();
+        CHEATS.cool(address(direct));
+        CHEATS.cool(address(SP1_VERIFIER));
+        uint256 g0 = gasleft();
+        (bool ok, AssuranceClass cls) = direct.verifyInference(d, sub);
+        emit log_named_uint("native verifier direct, gas", g0 - gasleft());
+        assertTrue(ok, "D1 verifies directly");
+
+        InferenceVerifierRouter r = new InferenceVerifierRouter(address(this));
+        NativeValuesZkVmVerifier routed = _native();
+        r.registerRoute(_model(), routed);
+        CHEATS.cool(address(r));
+        CHEATS.cool(address(routed));
+        CHEATS.cool(address(SP1_VERIFIER));
+        g0 = gasleft();
+        (ok, cls) = r.verifyInference(d, ev);
+        emit log_named_uint("through router, gas", g0 - gasleft());
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies through the router");
+        _routerNegatives(r, inp, out, sub);
+        r.revokeRoute(_model());
+        _no(r, d, ev, "revoked route");
+    }
+
+    function _routerNegatives(InferenceVerifierRouter r, bytes32 inp, bytes32 out, bytes memory sub) internal {
+        (bool ok,) = r.verifyInference(
+            _digest(inp, out, SOME_CONTEXT),
+            abi.encode(_claim(inp, out, SOME_CONTEXT), abi.encode(nativePublicValues, SOME_CONTEXT, nativeProof))
+        );
+        assertTrue(ok, "caller-bound context verifies through the router");
+        bytes32 d = _digest(inp, out, 0);
+        InferenceClaim memory other = _claim(inp, out, 0);
+        other.modelCommitment = keccak256("other model");
+        _no(r, d, abi.encode(other, sub), "claim fields that do not rebuild the digest");
+        _no(r, InferenceClaims.hashClaim(other), abi.encode(other, sub), "model without a route");
+        _no(
+            r,
+            d,
+            abi.encode(_claim(inp, out, 0), abi.encode(nativePublicValues, bytes32(0), _flipped(nativeProof))),
+            "flipped proof byte"
+        );
     }
 
     function _no(IInferenceVerifier v, bytes32 digest, bytes memory evidence, string memory why) internal view {

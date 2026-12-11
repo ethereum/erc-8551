@@ -22,6 +22,7 @@ import {Eip712SignerVerifier} from "../src/reference/Eip712SignerVerifier.sol";
 import {AsyncSettlementVerifier} from "../src/reference/AsyncSettlementVerifier.sol";
 import {ReferenceWithdrawalGate} from "../src/reference/ReferenceWithdrawalGate.sol";
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
+import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "./utils/TestBase.sol";
 
 /// @notice Minimal ERC-1271 smart wallet whose single EOA owner signs digests, with fault-injection modes.
@@ -131,6 +132,43 @@ contract MockZkVmGateway is IZkVmVerifierGateway {
         if (!accepted[keccak256(abi.encode(programVKey, publicValues, coreSeal))]) {
             revert InvalidSeal();
         }
+    }
+}
+
+/// @dev Verifier that accepts every claim with a fixed class and declares a fixed mask (which may lie).
+contract AcceptAllVerifier is IInferenceVerifier {
+    AssuranceClass public immutable cls;
+    uint8 public immutable mask;
+
+    constructor(AssuranceClass cls_, uint8 mask_) {
+        cls = cls_;
+        mask = mask_;
+    }
+
+    /// @inheritdoc IERC165
+    function supportsInterface(bytes4 id) external pure override returns (bool) {
+        return id == type(IERC165).interfaceId || id == type(IInferenceVerifier).interfaceId;
+    }
+
+    /// @inheritdoc IInferenceVerifier
+    function supportedAssuranceClasses() external view override returns (uint8) {
+        return mask;
+    }
+
+    /// @inheritdoc IInferenceVerifier
+    function verifyInference(bytes32, bytes calldata) external view override returns (bool, AssuranceClass) {
+        return (true, cls);
+    }
+}
+
+/// @dev ERC-165 contract with a valid-looking mask that does not claim `IInferenceVerifier`.
+contract NotAVerifier {
+    function supportsInterface(bytes4 id) external pure returns (bool) {
+        return id == type(IERC165).interfaceId;
+    }
+
+    function supportedAssuranceClasses() external pure returns (uint8) {
+        return uint8(1) << 2;
     }
 }
 
@@ -1184,6 +1222,225 @@ contract VerifiableInferenceTest is TestBase {
             keccak256("m"),
             keccak256("p")
         );
+    }
+
+    // ----- InferenceVerifierRouter (owner-registered routes, scoped to one model each, set once) -----
+
+    address private constant ROUTER_OWNER = address(0x0A0A);
+    bytes32 private constant SASH_MODEL = keccak256("sash-model");
+
+    function _register(InferenceVerifierRouter r, bytes32 model, IInferenceVerifier v) private {
+        vm.prank(ROUTER_OWNER);
+        r.registerRoute(model, v);
+    }
+
+    function _copy(InferenceClaim memory c) private pure returns (InferenceClaim memory) {
+        return InferenceClaim(c.modelCommitment, c.inputCommitment, c.outputCommitment, c.policyCommitment, c.context);
+    }
+
+    /// @notice The router forwards a claim to the route of the claim's own model and reports the union of classes.
+    function test_RouterRoutesByClaimModel() public {
+        NativeFixture memory f = _nativeFixture();
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        assertEq(uint256(r.supportedAssuranceClasses()), 0, "no routes, no classes");
+        assertTrue(
+            r.supportsInterface(0x3479cc03) && r.supportsInterface(0x01ffc9a7) && !r.supportsInterface(0xffffffff),
+            "ERC-165"
+        );
+
+        _register(r, MODEL_ID, f.nv);
+        bytes memory ev = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, f.seal));
+        (bool ok, AssuranceClass cls) = r.verifyInference(f.digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "routed proof verifies");
+        (address v, uint8 m, bool revoked) = r.routeOf(MODEL_ID);
+        assertTrue(v == address(f.nv) && m == uint8(1) << 2 && !revoked, "route recorded");
+
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 5));
+        assertEq(uint256(r.supportedAssuranceClasses()), (1 << 2) | (1 << 5), "union of route classes");
+    }
+
+    /// @notice Negative controls: a weak route registered for another model never vouches for this model's claims.
+    function test_RouterRouteCannotVouchForAnotherModel() public {
+        NativeFixture memory f = _nativeFixture();
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, f.nv);
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 5));
+
+        InferenceClaim memory claim = _nativeClaim(f);
+        for (uint256 i = 0; i < 5; ++i) {
+            InferenceClaim memory t = _copy(claim);
+            if (i == 0) t.modelCommitment = SASH_MODEL; // would select the accept-all route
+            if (i == 1) t.inputCommitment = keccak256("wrong-input");
+            if (i == 2) t.outputCommitment = keccak256("wrong-output");
+            if (i == 3) t.policyCommitment = keccak256("wrong-policy");
+            if (i == 4) t.context = keccak256("wrong-context");
+            (bool okT, AssuranceClass clsT) = r.verifyInference(f.digest, abi.encode(t, bytes("")));
+            assertTrue(!okT && clsT == AssuranceClass.Unverified, "evidence fields must rebuild the digest");
+        }
+
+        (bool okSeal, AssuranceClass clsSeal) =
+            r.verifyInference(f.digest, abi.encode(claim, abi.encode(f.publicValues, f.ctx, hex"deadbeef")));
+        assertTrue(!okSeal && clsSeal == AssuranceClass.Unverified, "the model's own route checks the proof");
+
+        InferenceClaim memory own = _copy(claim);
+        own.modelCommitment = SASH_MODEL;
+        (bool okOwn, AssuranceClass clsOwn) = r.verifyInference(InferenceClaims.hashClaim(own), abi.encode(own, ""));
+        assertTrue(okOwn && clsOwn == AssuranceClass.SignerAttested, "a route vouches for its own model");
+
+        InferenceClaim memory unrouted = _copy(claim);
+        unrouted.modelCommitment = keccak256("unrouted-model");
+        (bool okU, AssuranceClass clsU) =
+            r.verifyInference(InferenceClaims.hashClaim(unrouted), abi.encode(unrouted, ""));
+        assertTrue(!okU && clsU == AssuranceClass.Unverified, "a model without a route fails");
+    }
+
+    /// @notice Routes are set once: no overwrite, and a revoked route stays a tombstone that fails closed.
+    function test_RouterRoutesAreSetOnceAndRevokeFailsClosed() public {
+        NativeFixture memory f = _nativeFixture();
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        AcceptAllVerifier acceptAll = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
+        bytes memory ev = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, f.seal));
+        bytes memory forged = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, hex"deadbeef"));
+
+        _register(r, MODEL_ID, f.nv);
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteExists.selector, MODEL_ID));
+        r.registerRoute(MODEL_ID, acceptAll);
+        (bool ok,) = r.verifyInference(f.digest, forged);
+        assertFalse(ok, "live route was not overwritten");
+
+        vm.prank(ROUTER_OWNER);
+        r.revokeRoute(MODEL_ID);
+        (bool okRevoked, AssuranceClass clsRevoked) = r.verifyInference(f.digest, ev);
+        assertTrue(!okRevoked && clsRevoked == AssuranceClass.Unverified, "revoked route fails closed");
+        (address v,, bool revoked) = r.routeOf(MODEL_ID);
+        assertTrue(v == address(f.nv) && revoked, "tombstone keeps the old verifier on record");
+
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteExists.selector, MODEL_ID));
+        r.registerRoute(MODEL_ID, acceptAll);
+        (ok,) = r.verifyInference(f.digest, forged);
+        assertFalse(ok, "a tombstone is never replaced");
+
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteNotLive.selector, MODEL_ID));
+        r.revokeRoute(MODEL_ID);
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteNotLive.selector, SASH_MODEL));
+        r.revokeRoute(SASH_MODEL);
+    }
+
+    /// @notice Only the owner registers or revokes, and only contracts that pass ERC-165 and mask checks.
+    function test_RouterRegistrationChecks() public {
+        vm.expectRevert(InferenceVerifierRouter.ZeroAddress.selector);
+        new InferenceVerifierRouter(address(0));
+
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        AcceptAllVerifier good = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
+        vm.expectRevert(InferenceVerifierRouter.NotOwner.selector);
+        r.registerRoute(MODEL_ID, good);
+        _register(r, MODEL_ID, good);
+        vm.expectRevert(InferenceVerifierRouter.NotOwner.selector);
+        r.revokeRoute(MODEL_ID);
+
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(InferenceVerifierRouter.ZeroModel.selector);
+        r.registerRoute(bytes32(0), good);
+
+        address[6] memory bad = [
+            address(0),
+            address(0xBEEF), // no code
+            address(gateway), // no supportsInterface
+            address(new NotAVerifier()),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 0)),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 1 | (uint8(1) << 2)))
+        ];
+        for (uint256 i = 0; i < bad.length; ++i) {
+            vm.prank(ROUTER_OWNER);
+            vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.InvalidRouteVerifier.selector, bad[i]));
+            r.registerRoute(SASH_MODEL, IInferenceVerifier(bad[i]));
+        }
+    }
+
+    /// @notice A route that reports a class outside the mask it registered with, or `Unverified`, fails.
+    function test_RouterEnforcesRouteMask() public {
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, new MaliciousUnverifiedAdapter());
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 1));
+
+        bytes32[2] memory models = [MODEL_ID, SASH_MODEL];
+        for (uint256 i = 0; i < 2; ++i) {
+            InferenceClaim memory c = InferenceClaim(models[i], keccak256("in"), keccak256("out"), POLICY_ID, 0);
+            (bool ok, AssuranceClass cls) = r.verifyInference(InferenceClaims.hashClaim(c), abi.encode(c, ""));
+            assertTrue(!ok && cls == AssuranceClass.Unverified, "class outside the registered mask must fail");
+        }
+    }
+
+    /// @notice A starved proof check below the router reverts through it: valid or revert, never invalid.
+    function test_RouterPassesProofGasStarvationThrough() public {
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
+            new NestedGasHungryGateway(), GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np
+        );
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, nv);
+        InferenceClaim memory c = InferenceClaim(MODEL_ID, keccak256("in"), keccak256("out"), POLICY_ID, 0);
+        bytes32 digest = InferenceClaims.hashClaim(c);
+        bytes memory ev =
+            abi.encode(c, abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"5ea15ea1"));
+
+        (bool ok, AssuranceClass cls) = r.verifyInference{gas: 5_000_000}(digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies");
+        uint256 starved;
+        for (uint256 g = 600_000; g <= 1_300_000; g += 25_000) {
+            try r.verifyInference{gas: g}(digest, ev) returns (bool okG, AssuranceClass clsG) {
+                assertTrue(okG && clsG == AssuranceClass.WrappedValidityProof, "valid or revert, never invalid");
+            } catch (bytes memory reason) {
+                if (reason.length >= 4 && bytes4(reason) == InsufficientProofGas.selector) ++starved;
+            }
+        }
+        assertGe(starved, 1, "the sub-verifier's InsufficientProofGas reaches the caller");
+    }
+
+    /// @notice A third-party gate pinned to the router settles an action through the route for its model.
+    function test_RouterAsGateVerifier() public {
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, zkVerifier);
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2));
+        ReferenceWithdrawalGate g = new ReferenceWithdrawalGate{value: 10 ether}(
+            bridge,
+            council,
+            7 days,
+            1 days,
+            7 days,
+            ReferenceWithdrawalGate.GateConfig({
+                verifier: address(r),
+                modelCommitment: MODEL_ID,
+                policyCommitment: POLICY_ID,
+                allowedAssuranceMask: uint8(1) << uint8(AssuranceClass.WrappedValidityProof),
+                gracePeriod: 1 hours
+            })
+        );
+
+        vm.prank(bridge);
+        bytes32 id = g.queueWithdrawal(user, 2 ether);
+        (,, bytes32 input,) = g.getActionState(id);
+        bytes memory out = hex"01";
+        InferenceClaim memory claim =
+            InferenceClaim(MODEL_ID, input, keccak256(out), POLICY_ID, InferenceClaims.actionContext(address(g), id));
+        bytes32 digest = g.claimDigestOf(id, out);
+        assertEq(digest, InferenceClaims.hashClaim(claim), "gate and router agree on the claim");
+
+        InferenceClaim memory relabelled = _copy(claim);
+        relabelled.modelCommitment = SASH_MODEL;
+        vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest));
+        g.settleAction(id, out, abi.encode(relabelled, bytes("")));
+
+        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"5ea15ea1");
+        uint256 before = user.balance;
+        g.settleAction(id, out, abi.encode(claim, hex"5ea15ea1"));
+        assertEq(user.balance, before + 2 ether, "routed proof releases the withdrawal");
     }
 
     /// @notice ERC-8551 gate rules 2 to 4: unknown actions report `None` and revert `ActionNotFound`; the proof window
