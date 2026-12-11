@@ -1,0 +1,61 @@
+# ERC-8551 compliance matrix
+
+This file maps every MUST and SHOULD in the [ERC-8551 draft](https://github.com/ethereum/ERCs/pull/2340) (`ERCS/erc-8551.md` at PR head `b50899560c5e7a4f7400cb2fc6f2d9a5030a5af5`) to the test that enforces it in this repository, or states why it does not apply. Update it in the same change as any rule, contract, or test.
+
+Test names refer to [test/VerifiableInference.t.sol](../test/VerifiableInference.t.sol) unless prefixed `invariant_`, which refers to [test/ReferenceWithdrawalGate.invariant.t.sol](../test/ReferenceWithdrawalGate.invariant.t.sol).
+
+## Canonical claim structure, digest, and field encoding
+
+| Rule | Level | Evidence |
+| --- | --- | --- |
+| `claimDigest` equals EIP-712 `hashStruct` with the stated typehash values | MUST | `test_InterfaceIdsAndCanonicalVectors` (typehashes and vector `0x17a7...6852`) |
+| Single-use claims use a non-zero `context` binding `chainId`, `consumer`, `actionId` | MUST | `testFuzz_ActionContextDomainSeparation`, `test_CrossContractReplayBlocked` |
+| Reusable claims set `context = bytes32(0)` | MUST | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` |
+| Stateful gates require non-zero `context` or enforce `(input, output)` uniqueness | MUST | `ReferenceWithdrawalGate.claimDigestOf` always uses `actionContext`; `test_CrossContractReplayBlocked` |
+| Commitments are computed in the proven computation or by the verifier, never copied from the prover | MUST | `test_NativeValuesAdapterClaimFieldMismatches`, `test_NativeValuesAdapterNativeValueTampering`, `test_ZeroInCircuitKeccakHalo2TensorClassifierEndToEnd` |
+| `modelCommitment` covers every file the inner verifier reads | MUST | Deployment-time property. `NativeValuesZkVmVerifier` pins it at construction and never reads it from `evidence`; coverage is recorded in the [soundness descriptor](SOUNDNESS_DESCRIPTOR.md) |
+| `inputCommitment` is checked against the input the inner verifier read | MUST | `test_NativeValuesAdapterClaimFieldMismatches` (wrong input fails) |
+| `policyCommitment` covers every parameter the inner verifier checks | MUST | Deployment-time property, pinned as for `modelCommitment`; `test_NativeValuesAdapterNativeValueTampering` (unpinned native policy fails) |
+| `outputCommitment` binds output length or terminating token | MUST | Guest-side or consumer-side property: an adapter cannot see the output length. `ReferenceWithdrawalGate` hashes the full output bytes and accepts only one-byte verdicts (`test_NegativeControlsVerdictActionChainAndMalleableReplay`); guests behind `NativeValuesZkVmVerifier` must hash the full canonical output, recorded in the [soundness descriptor](SOUNDNESS_DESCRIPTOR.md) |
+| No unchecked `mod r` reduction; limbs `< r` or a hashed journal with at least 253 bits | MUST | `testFuzz_ToFieldLimbs128RoundtripAndScalarBounds`, `test_ZeroInCircuitKeccakHalo2TensorClassifierEndToEnd`; zkVM adapters pass a hashed public-values journal to the gateway |
+
+## `IInferenceVerifier` (`0x3479cc03`)
+
+| Rule | Level | Evidence |
+| --- | --- | --- |
+| Implements ERC-165 and `0x3479cc03` | MUST | `test_InterfaceIdsAndCanonicalVectors`, `test_NativeValuesAdapterRebuildsClaimDigest` |
+| 1. `view` or `pure`; failure returns `(false, Unverified)` or reverts | MUST | Every reference verifier is `view`; negative controls across the suite |
+| 2. Only supported non-zero classes on success; bit 0 of the mask is 0 | MUST | `test_ReferenceAssuranceMasksAndGracePeriod` (every reference verifier mask), `test_AssuranceSpoofingAndMaskEnforcement` (gate rejects `Unverified` and bit 0) |
+| 3. Signatures over `\x19\x01 \|\| domainSeparator \|\| claimDigest` | SHOULD | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` (cross-chain replay fails) |
+| 3. EIP-2 low-`s` bound for secp256k1 | MUST | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` (high-`s` fails) |
+| 3. ERC-1271 contract signers | SHOULD | `test_Erc1271ContractSignerAttestation` |
+| 4. Native public values: verify, recompute, check pins, rebuild, compare | MUST if used | `test_NativeValuesAdapterRebuildsClaimDigest`, `test_NativeValuesAdapterClaimFieldMismatches`, `test_NativeValuesAdapterNativeValueTampering` |
+| 4. Never accept a claim or digest from `evidence` without recomputation | MUST | Same as above; `ZkVmWrappedVerifier` binds `abi.encode(claimDigest)` as the only public value |
+| 5. Publish a soundness descriptor with the deployment | SHOULD | [SOUNDNESS_DESCRIPTOR.md](SOUNDNESS_DESCRIPTOR.md); no deployments exist yet |
+
+## `IAsyncInferenceVerifier` (`0x5f497785`)
+
+| Rule | Level | Evidence |
+| --- | --- | --- |
+| 1. `supportsInterface` returns true for `0x01ffc9a7`, `0x3479cc03`, `0x5f497785` | MUST | `test_InterfaceIdsAndCanonicalVectors` |
+| 2. No `valid == true` while `None`, `Pending`, or `Disputed`; `Settled` agrees across both views | MUST | `test_AsyncOptimisticDisputeAnd416ByteMerkleBatch` asserts `Pending` and `Disputed` fail and `Settled` verifies. Agreement with `getSettlementStatus` holds by construction (`verifyInference` reads it) and has no separate assertion |
+| 3. Batch-only verifiers may revert with `DirectInitiationUnsupported` | MAY | Not used: the reference supports both bonded and batch paths |
+| 4. Optimistic verifiers enforce `resolvesAt > block.timestamp` and allow fraud proofs | MUST | Not applicable: the reference never reports `Optimistic`. `challengePeriod > 0` is enforced (`test_ReservedBalanceSolvencyAndSplitDrainDefense`) |
+| 5. A designated dispute decider reports `SignerAttested` | MUST | `test_AsyncOptimisticDisputeAnd416ByteMerkleBatch` (bonded settlement is `SignerAttested`) |
+| 6. Data availability for optimistic disputes | MUST if `Optimistic` | Not applicable, as for rule 4 |
+
+Open point (raised upstream): `recordVerifiedBatch` lets a privileged aggregator record a batch as `ValidityProof` or `WrappedValidityProof` without on-chain batch proof validation. The spec's Reference Implementation section acknowledges this.
+
+## `IInferenceActionGate` (`0x3aa454ab`)
+
+| Rule | Level | Evidence |
+| --- | --- | --- |
+| Supports `0x3aa454ab` through ERC-165 | MUST | `test_InterfaceIdsAndCanonicalVectors` |
+| 1. Snapshot `inputCommitment`, `deadline = queuedAt + gracePeriod` (`> 0`), and `configEpoch` at queue time | MUST | `test_ConfigTimelockAndEpochIsolation`, `invariant_S5_ConfigEpochImmutability`, `test_ReferenceAssuranceMasksAndGracePeriod` (`gracePeriod == 0` reverts) |
+| 2. `claimDigestOf` reconstructs the digest `settleAction` verifies | MUST | `test_CleanFastPathAndSuspiciousLock`, `test_NegativeControlsVerdictActionChainAndMalleableReplay` |
+| 2. Unknown action reports `None` and `claimDigestOf` reverts `ActionNotFound` | MUST | `test_UnknownActionAndInclusiveDeadline` |
+| 3. Permissionless `settleAction` through `deadline` inclusive | MUST | `test_UnknownActionAndInclusiveDeadline`, `test_LivenessFallbackAndLateEscalationReviewWindow` |
+| 3. Uses the queued epoch's verifier and mask; rejects invalid evidence and `Unverified` | MUST | `test_AssuranceSpoofingAndMaskEnforcement`, `test_ConfigTimelockAndEpochIsolation` |
+| 3. Replay protection by status or claim identity, across evidence encodings | MUST | `test_NegativeControlsVerdictActionChainAndMalleableReplay`, `invariant_S4_SingleTerminalTransition` |
+| 4. Permissionless `triggerFallback` once `block.timestamp > deadline`; terminal actions stay terminal | MUST | `test_LivenessFallbackAndLateEscalationReviewWindow`, `test_UnknownActionAndInclusiveDeadline`, `invariant_S4_SingleTerminalTransition` |
+| 5. `configDelay > 0` and `configEpoch` increments on updates | MUST | `test_ReservedBalanceSolvencyAndSplitDrainDefense` (`configDelay == 0` reverts), `test_ConfigTimelockAndEpochIsolation`, `invariant_S5_ConfigEpochImmutability` |
