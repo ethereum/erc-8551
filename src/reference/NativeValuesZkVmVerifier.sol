@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {IERC165, AssuranceClass, InferenceClaim, InferenceClaims, IInferenceVerifier} from "../VerifiableInference.sol";
-import {IZkVmVerifierGateway} from "./ZkVmWrappedVerifier.sol";
+import {IZkVmVerifierGateway, ZKVM_PROOF_GAS_LIMIT, revertIfProofGasStarved} from "./ZkVmWrappedVerifier.sol";
 
 /// @title NativeValuesZkVmVerifier
 /// @notice Adapter for zkVM guests that commit their own native public values instead of `claimDigest`
@@ -15,6 +15,8 @@ import {IZkVmVerifierGateway} from "./ZkVmWrappedVerifier.sol";
 ///      recommended form is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment,
 ///      pinnedFilesHash))`. `context` comes from `evidence` because the caller's `claimDigest` binds it. The gateway
 ///      hashes `publicValues` into its own public input, so `claimDigest` never enters a scalar field unchecked.
+///      Forwards at most `ZKVM_PROOF_GAS_LIMIT` gas to the gateway and reverts with `InsufficientProofGas` when a
+///      failed call may have been starved of gas (see `ZkVmWrappedVerifier`).
 contract NativeValuesZkVmVerifier is IInferenceVerifier {
     /// @notice Underlying zkVM verification gateway contract.
     IZkVmVerifierGateway public immutable gateway;
@@ -92,9 +94,11 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
             return (false, AssuranceClass.Unverified);
         }
 
-        try gateway.verifyProof(programVKey, publicValues, proofBytes) {
+        uint256 gasBefore = gasleft();
+        try gateway.verifyProof{gas: ZKVM_PROOF_GAS_LIMIT}(programVKey, publicValues, proofBytes) {
             return (true, AssuranceClass.WrappedValidityProof);
         } catch {
+            revertIfProofGasStarved(gasBefore);
             return (false, AssuranceClass.Unverified);
         }
     }

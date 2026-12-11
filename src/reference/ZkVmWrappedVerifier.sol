@@ -10,8 +10,26 @@ interface IZkVmVerifierGateway {
     function verifyProof(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes) external view;
 }
 
+/// @dev Gas forwarded to `IZkVmVerifierGateway.verifyProof`. SP1 v6 Groth16 verification costs about 220,000 gas on
+///      Sepolia; a malformed proof can consume all gas forwarded to it.
+uint256 constant ZKVM_PROOF_GAS_LIMIT = 1_000_000;
+
+/// @notice The caller left too little gas to forward `ZKVM_PROOF_GAS_LIMIT` to the gateway.
+error InsufficientProofGas();
+
+/// @dev Called after a failed gateway call, with `gasBefore = gasleft()` read just before it. A call receives at most
+///      63/64 of the gas left at the call (EIP-150). Unless `gasBefore` was enough for the call to receive the full
+///      `ZKVM_PROOF_GAS_LIMIT`, the failure may come from the caller's gas limit rather than the proof, so this reverts
+///      instead of letting a valid proof be reported as `(false, Unverified)`. The check depends only on `gasBefore`,
+///      so it holds however many call frames the gateway uses; the margin covers the call's own cost.
+function revertIfProofGasStarved(uint256 gasBefore) pure {
+    if (gasBefore < ZKVM_PROOF_GAS_LIMIT + ZKVM_PROOF_GAS_LIMIT / 63 + 20_000) revert InsufficientProofGas();
+}
+
 /// @title ZkVmWrappedVerifier
 /// @notice Adapter wrapping a succinct zkVM proof of an offchain inference verifier execution.
+/// @dev Forwards at most `ZKVM_PROOF_GAS_LIMIT` gas to the gateway, so a malformed proof costs the caller a bounded
+///      amount, and reverts with `InsufficientProofGas` when a failed call may have been starved of gas.
 contract ZkVmWrappedVerifier is IInferenceVerifier {
     /// @notice Underlying zkVM verification gateway contract.
     IZkVmVerifierGateway public immutable gateway;
@@ -52,9 +70,11 @@ contract ZkVmWrappedVerifier is IInferenceVerifier {
         if (evidence.length < 4 || bytes4(evidence[:4]) != proofSelector) {
             return (false, AssuranceClass.Unverified);
         }
-        try gateway.verifyProof(guestProgramVKey, abi.encode(claimDigest), evidence) {
+        uint256 gasBefore = gasleft();
+        try gateway.verifyProof{gas: ZKVM_PROOF_GAS_LIMIT}(guestProgramVKey, abi.encode(claimDigest), evidence) {
             return (true, AssuranceClass.WrappedValidityProof);
         } catch {
+            revertIfProofGasStarved(gasBefore);
             return (false, AssuranceClass.Unverified);
         }
     }

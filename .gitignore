@@ -4,3 +4,5 @@ broadcast/
 .DS_Store
 .env
 .env.*
+# Proof and request fixtures for the opt-in Sepolia fork suite. Kept out of git for now (test-fork/README.md).
+test-fork/fixtures/

@@ -50,6 +50,9 @@ forge build --use 0.8.20 && forge build --use 0.8.28               # verify comp
 | `src/VerifiableInference.sol` | Standalone normative types, `InferenceClaims` library, and ERC-165 interfaces |
 | `src/reference/` | Modular reference verifiers (`ZkVmWrappedVerifier`, `NativeValuesZkVmVerifier`, `Eip712SignerVerifier`, `AsyncSettlementVerifier`) and `ReferenceWithdrawalGate` |
 | `test/` | Offline unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) Foundry suites |
+| `test-fork/` | Opt-in Sepolia fork suite for real SP1 proofs; reads uncommitted fixtures (see its README) |
+| `script/` | Deployment script for the FlashProve D1 verifiers and the demonstration `VerifiedClaimLog` |
+| `deployments/` | Soundness descriptors and addresses per chain ID |
 | `docs/assets/` | Architecture SVG diagram |
 | `docs/COMPLIANCE.md` | ERC-8551 MUST and SHOULD traceability matrix; update it whenever a rule or test changes |
 | `docs/SOUNDNESS_DESCRIPTOR.md` | Soundness descriptor format for verifier deployments |

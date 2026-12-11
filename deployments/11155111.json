@@ -1,0 +1,62 @@
+{
+  "chainId": 11155111,
+  "status": "not deployed yet: verifier addresses and transactions are filled in after script/DeployFlashProveD1.s.sol is broadcast to Sepolia",
+  "script": "script/DeployFlashProveD1.s.sol",
+  "claimLog": { "address": null, "contract": "VerifiedClaimLog", "note": "demonstration consumer, gates nothing" },
+  "verifiers": [
+    {
+      "verifier": null,
+      "deploymentTx": null,
+      "contract": "NativeValuesZkVmVerifier",
+      "assuranceClass": "WrappedValidityProof",
+      "systemId": "FlashProve@9e2bdd8ff5bf9c62f18263d7dac189b0400b260c",
+      "innerVerifierCommitment": "0x5f951aca6a207829e95a5df5e359de9cfd7de21b1216f8b10bbbe61465f7bd51",
+      "innerVerifierCommitmentPreimage": "keccak256(abi.encodePacked(cpv.elf SP1 vkey 0x0032ad7a51a8922fc790fabf528bb891d1653e5ab03e1f91955e8ffbc5369093, FlashProve build hash ascii 6a36af9eb061f997fd1ef5b8a467b5a421e414854dd5063fd627ff4fc469c0d3)); cpv.elf sha256 b61e2472261c3de6c944b4617627877cb0a343a3610d1046223e4f761003d30a",
+      "outerProgramVKey": "0x001c9499171bcbf7334bc33989de172be81b678d1d39ca0af40a5294fe25436b",
+      "outerProgram": "viag-flashprove-wrapper guest viag-agg, default features, ELF sha256 86fb102e9f91e9454d6a18d6ffb30eef9ca03d51714200f0f85badc5673eaec3, built with cargo prove build --docker --tag v6.10.0 --locked",
+      "outerVerifier": { "gateway": "0x397A5f7f3dBd538f23DE225B51f532c34448dA9B", "proofSystem": "SP1 Groth16 BN254", "version": "SP1 6.10.0 prover, circuit v6.1.0 (proof selector 0x4388a21c), verifier 0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2" },
+      "gasLimitToGateway": 1000000,
+      "trustedSetup": "SP1 v6 Groth16 circuit trusted setup (Succinct). Whether FlashProve relies on any setup was not checked for this descriptor.",
+      "statedSoundness": "FlashProve result line of the accepted call: bits=128 least-round=128.00 least-round-without-work=96.23 work=32 (Sekisho Sepolia D1 stage journals, FlashProve 9e2bdd8). SP1 states no single soundness figure for the recursion and Groth16 wrap.",
+      "modelCommitment": {
+        "value": "0x8d929155f5a0cea470b0fa5ed90b3c45e276a8e11048b1b2fe312402f2f31a56",
+        "formula": "keccak256(abi.encode(systemIdHash, innerVerifierCommitment, nativeModelCommitment, pinnedFilesHash))",
+        "systemIdHash": "0x3924290b49b7562d35d1712caa914d7056bd978e6f676b235627433441caf0fe",
+        "nativeModelCommitment": "0xc7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46 (FlashProve commitment ID of the Maverick weights used by Sekisho)",
+        "pinnedFilesHash": "keccak256(abi.encodePacked(sha256(ivk/key.bin), sha256(ivk/leaf/0.bin)))",
+        "pinnedFiles": [
+          "ivk/key.bin sha256 178d8814def56f88fae45f273c7f70152dac887ddc9075b6aca2f895c24c7c38",
+          "ivk/leaf/0.bin sha256 e9dea311bb78bba70e6ec5db0196d5c4eba57498b0e8e4321d313025896c8dd0"
+        ]
+      },
+      "policyCommitment": {
+        "value": "0x5408c13f4a3819f1219d50f8ad4a90567b1ab124e1a9058c3e2aa73466734963",
+        "formula": "keccak256(abi.encode(configHash, rulesTag))",
+        "configHash": "0x11892b6a01455f55b89df1d5bf327d7560faca10530fbbb393b6841332f24224 (keccak256 over uint64 big-endian length then bytes of cfg/policy.txt, cfg/KL.bin, cfg/layout.txt)",
+        "rulesTag": "0xaabb08078f4109924b312277c13f707916a451ea892f002db7b5dd48875dcdd8 = keccak256(\"flashprove exact-match sh=8 sT=4 F=24 bits=128 record=1 e<T\")",
+        "covers": ["policy.txt", "KL.bin", "layout.txt", "exact-match policy", "sh=8", "sT=4", "F=24", "bits=128", "record=1", "e < T", "Sekisho checks A1 to A12"]
+      },
+      "inputEncoding": "keccak256(abi.encodePacked(uint32 T, uint32 r, uint32 e, tokens[0..r], tokens[e+1..T-1])), tokens as uint32 big-endian",
+      "outputEncoding": "keccak256(abi.encodePacked(tokens[r+1..e])) as uint32 big-endian: the checked reply including its end token, so it binds the reply length",
+      "context": "taken from evidence (caller-bound, ERC-8551 rule 4)"
+    },
+    {
+      "verifier": null,
+      "deploymentTx": null,
+      "contract": "ZkVmWrappedVerifier",
+      "assuranceClass": "WrappedValidityProof",
+      "systemId": "FlashProve@9e2bdd8ff5bf9c62f18263d7dac189b0400b260c",
+      "innerVerifierCommitment": "0x5f951aca6a207829e95a5df5e359de9cfd7de21b1216f8b10bbbe61465f7bd51",
+      "outerProgramVKey": "0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce",
+      "outerProgram": "viag-flashprove-wrapper guest viag-agg, feature wrapped-digest, ELF sha256 5d5b1c38350e1728f590489932e9c18dcd91bba36533a65dc291294b65b78889, built with cargo prove build --docker --tag v6.10.0 --locked",
+      "outerVerifier": { "gateway": "0x397A5f7f3dBd538f23DE225B51f532c34448dA9B", "proofSystem": "SP1 Groth16 BN254", "version": "SP1 6.10.0 prover, circuit v6.1.0 (proof selector 0x4388a21c), verifier 0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2" },
+      "gasLimitToGateway": 1000000,
+      "trustedSetup": "SP1 v6 Groth16 circuit trusted setup (Succinct). Whether FlashProve relies on any setup was not checked for this descriptor.",
+      "statedSoundness": "Same inner call and figures as the NativeValuesZkVmVerifier entry.",
+      "modelCommitment": { "value": "0x8d929155f5a0cea470b0fa5ed90b3c45e276a8e11048b1b2fe312402f2f31a56", "note": "computed inside the guest with the same formula and files as the NativeValuesZkVmVerifier entry; the contract does not pin it" },
+      "policyCommitment": { "value": "0x5408c13f4a3819f1219d50f8ad4a90567b1ab124e1a9058c3e2aa73466734963", "note": "computed inside the guest; the contract does not pin it" },
+      "outputEncoding": "as in the NativeValuesZkVmVerifier entry",
+      "context": "a guest input fixed at proving time (bytes32(0) for the D1 proof)"
+    }
+  ]
+}

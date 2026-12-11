@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: CC0-1.0
+pragma solidity ^0.8.20;
+
+import {AssuranceClass, IInferenceVerifier, InferenceClaim, InferenceClaims} from "../src/VerifiableInference.sol";
+import {
+    IZkVmVerifierGateway,
+    InsufficientProofGas,
+    ZKVM_PROOF_GAS_LIMIT,
+    ZkVmWrappedVerifier
+} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
+import {TestBase} from "../test/utils/TestBase.sol";
+
+/// @dev Forge cheatcodes not declared in test/utils/TestBase.sol.
+interface IForkCheats {
+    function skip(bool skipTest) external;
+    function exists(string calldata path) external view returns (bool);
+    function readFile(string calldata path) external view returns (string memory);
+    function readFileBinary(string calldata path) external view returns (bytes memory);
+    function parseJsonBytes(string calldata json, string calldata key) external pure returns (bytes memory);
+    function parseJsonBytes32(string calldata json, string calldata key) external pure returns (bytes32);
+}
+
+interface ISekishoGate {
+    function claimDigestOf(uint256 withdrawalId, uint8 policy) external view returns (bytes32);
+}
+
+/// @title FlashProveD1ForkTest
+/// @notice Verifies two SP1 Groth16 proofs of the VIAG aggregation guest (viag-flashprove-wrapper) with the
+/// reference zkVM verifiers against SP1's Sepolia verifier gateway. Both proofs reuse Lucid's four published
+/// FlashProve stage proofs for Sekisho Sepolia request D1 and were proved on one H100 with SP1 6.10.0 (CUDA).
+/// Run: `FOUNDRY_TEST=test-fork forge test --fork-url <sepolia rpc> --fork-block-number 12317159 -vv`
+/// (pinning a block needs an RPC that serves archive state).
+/// Without a Sepolia fork or without the fixtures in test-fork/fixtures/, every test is reported as skipped.
+/// @dev Expected claim fields are rebuilt here from their parts (request bytes, Lucid's modelId and
+/// configHash, the ivk file sha256 values in Lucid's SHA256SUMS), not copied from the guest output.
+contract FlashProveD1ForkTest is TestBase {
+    IZkVmVerifierGateway internal constant SP1_GATEWAY =
+        IZkVmVerifierGateway(0x397A5f7f3dBd538f23DE225B51f532c34448dA9B);
+    /// @dev Selector of SP1's v6.1.0 Groth16 verifier route, pinned so no other route can verify these proofs.
+    bytes4 internal constant SP1_SELECTOR = 0x4388a21c;
+    ISekishoGate internal constant LUCID_D1_GATE = ISekishoGate(0x8Cf53Bd52C097400762A304d7f01784bE5a4c24F);
+
+    /// @dev Program keys of wrapper/guest built reproducibly (sp1 v6.10.0 Docker image): default and `wrapped-digest`.
+    bytes32 internal constant NATIVE_VKEY = 0x001c9499171bcbf7334bc33989de172be81b678d1d39ca0af40a5294fe25436b;
+    bytes32 internal constant WRAPPED_VKEY = 0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce;
+
+    // modelCommitment parts.
+    bytes internal constant FP_BUILD = "6a36af9eb061f997fd1ef5b8a467b5a421e414854dd5063fd627ff4fc469c0d3";
+    bytes32 internal constant CPV_VKEY = 0x0032ad7a51a8922fc790fabf528bb891d1653e5ab03e1f91955e8ffbc5369093;
+    bytes32 internal constant MODEL_ID = 0xc7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46;
+    bytes32 internal constant IVK_KEY_SHA256 = 0x178d8814def56f88fae45f273c7f70152dac887ddc9075b6aca2f895c24c7c38;
+    bytes32 internal constant IVK_LEAF0_SHA256 = 0xe9dea311bb78bba70e6ec5db0196d5c4eba57498b0e8e4321d313025896c8dd0;
+    // policyCommitment part: keccak256 over (uint64 length, bytes) of policy.txt, KL.bin, layout.txt.
+    bytes32 internal constant CONFIG_HASH = 0x11892b6a01455f55b89df1d5bf327d7560faca10530fbbb393b6841332f24224;
+
+    uint32 internal constant CLEAN = 199905;
+    uint32 internal constant FLAG = 72986;
+    uint32 internal constant END = 200008;
+
+    /// @dev Fixtures, not committed (see test-fork/README.md): Sekisho Sepolia request D1 (1024 uint32
+    /// little-endian tokens, then r = 678, e = 680) and the prover output of each guest build.
+    string internal constant REQUEST_FILE = "test-fork/fixtures/sepolia-D1.req";
+    string internal constant NATIVE_FILE = "test-fork/fixtures/d1-native.json";
+    string internal constant WRAPPED_FILE = "test-fork/fixtures/d1-wrapped.json";
+    IForkCheats internal constant CHEATS = IForkCheats(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
+
+    bytes internal request;
+    bytes internal nativePublicValues;
+    bytes internal nativeProof;
+    bytes internal wrappedProof;
+    bool internal ready;
+
+    function setUp() public {
+        bool onFork = block.chainid == 11155111 && address(SP1_GATEWAY).code.length != 0;
+        if (!onFork || !CHEATS.exists(REQUEST_FILE) || !CHEATS.exists(NATIVE_FILE) || !CHEATS.exists(WRAPPED_FILE)) {
+            return;
+        }
+        request = CHEATS.readFileBinary(REQUEST_FILE);
+        string memory n = CHEATS.readFile(NATIVE_FILE);
+        string memory w = CHEATS.readFile(WRAPPED_FILE);
+        assertEq(CHEATS.parseJsonBytes32(n, ".program_vkey"), NATIVE_VKEY, "fixture key is the pinned native key");
+        assertEq(CHEATS.parseJsonBytes32(w, ".program_vkey"), WRAPPED_VKEY, "fixture key is the pinned wrapped key");
+        nativePublicValues = CHEATS.parseJsonBytes(n, ".public_values");
+        nativeProof = CHEATS.parseJsonBytes(n, ".proof");
+        wrappedProof = CHEATS.parseJsonBytes(w, ".proof");
+        ready = true;
+    }
+
+    bytes32 internal constant SOME_CONTEXT = keccak256("viag.fork.context");
+
+    /// @dev Marks the test skipped (not passed) unless on a Sepolia fork with the fixtures present.
+    function _requireSepoliaFork() internal returns (bool) {
+        if (!ready) CHEATS.skip(true);
+        return ready;
+    }
+
+    function _model() internal pure returns (bytes32) {
+        bytes32 innerVerifier = keccak256(abi.encodePacked(CPV_VKEY, FP_BUILD));
+        bytes32 pinnedFiles = keccak256(abi.encodePacked(IVK_KEY_SHA256, IVK_LEAF0_SHA256));
+        return keccak256(
+            abi.encode(
+                keccak256("FlashProve@9e2bdd8ff5bf9c62f18263d7dac189b0400b260c"), innerVerifier, MODEL_ID, pinnedFiles
+            )
+        );
+    }
+
+    function _policy() internal pure returns (bytes32) {
+        return
+            keccak256(abi.encode(CONFIG_HASH, keccak256("flashprove exact-match sh=8 sT=4 F=24 bits=128 record=1 e<T")));
+    }
+
+    function _token(uint256 i) internal view returns (uint32 t) {
+        bytes memory req = request;
+        uint256 o = 4 * i;
+        t = uint32(uint8(req[o])) | (uint32(uint8(req[o + 1])) << 8) | (uint32(uint8(req[o + 2])) << 16)
+            | (uint32(uint8(req[o + 3])) << 24);
+    }
+
+    /// @dev inputCommitment = keccak256(abi.encodePacked(uint32 T, r, e, tokens[0..=r], tokens[e+1..T))).
+    function _input() internal view returns (bytes32) {
+        uint256 t = request.length / 4 - 2;
+        uint256 r = _token(t);
+        uint256 e = _token(t + 1);
+        bytes memory packed = abi.encodePacked(uint32(t), uint32(r), uint32(e));
+        for (uint256 i = 0; i < t; i++) {
+            if (i <= r || i > e) packed = bytes.concat(packed, bytes4(_token(i)));
+        }
+        return keccak256(packed);
+    }
+
+    /// @dev outputCommitment = keccak256(abi.encodePacked(tokens[r+1..=e])), the checked reply.
+    function _output() internal view returns (bytes32) {
+        assertEq(uint256(_token(679)), CLEAN, "reply token is CLEAN");
+        assertEq(uint256(_token(680)), END, "end token");
+        return keccak256(abi.encodePacked(_token(679), _token(680)));
+    }
+
+    function _digest(bytes32 input, bytes32 output, bytes32 context) internal pure returns (bytes32) {
+        return InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: _model(),
+                inputCommitment: input,
+                outputCommitment: output,
+                policyCommitment: _policy(),
+                context: context
+            })
+        );
+    }
+
+    function _flipped(bytes memory proof) internal pure returns (bytes memory out) {
+        out = bytes.concat(proof);
+        out[100] = bytes1(uint8(out[100]) ^ 0x01);
+    }
+
+    function _native() internal returns (NativeValuesZkVmVerifier) {
+        return new NativeValuesZkVmVerifier(SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
+    }
+
+    /// @notice The independently rebuilt configHash and request reproduce Lucid's on-chain D1 claim digest.
+    function test_ConfigHashAndRequestMatchLucidOnchainClaim() public {
+        if (!_requireSepoliaFork()) return;
+        bytes32 sekisho =
+            keccak256(abi.encode(keccak256("sekisho.claim.v1"), MODEL_ID, CONFIG_HASH, keccak256(request), uint8(1)));
+        assertEq(sekisho, LUCID_D1_GATE.claimDigestOf(1, 1), "Lucid D1 digest");
+    }
+
+    function test_NativeValuesVerifierAcceptsD1() public {
+        if (!_requireSepoliaFork()) return;
+        assertEq(
+            keccak256(nativePublicValues),
+            keccak256(abi.encode(_model(), _policy(), _input(), _output())),
+            "public values are the rebuilt fields"
+        );
+        NativeValuesZkVmVerifier v = _native();
+        bytes32 inp = _input();
+        bytes32 out = _output();
+        // Rule 4: context is bound by the caller, so one proof serves the zero context and any other.
+        bytes32[2] memory contexts = [bytes32(0), SOME_CONTEXT];
+        for (uint256 i = 0; i < 2; i++) {
+            (bool ok, AssuranceClass cls) = v.verifyInference(
+                _digest(inp, out, contexts[i]), abi.encode(nativePublicValues, contexts[i], nativeProof)
+            );
+            assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies");
+        }
+    }
+
+    function test_NativeValuesVerifierNegativeControls() public {
+        if (!_requireSepoliaFork()) return;
+        NativeValuesZkVmVerifier v = _native();
+        bytes32 inp = _input();
+        bytes32 out = _output();
+        bytes32 flagOut = keccak256(abi.encodePacked(FLAG, END));
+        bytes memory ev = abi.encode(nativePublicValues, bytes32(0), nativeProof);
+        _no(v, _digest(inp, flagOut, 0), ev, "FLAG output");
+        _no(v, _digest(keccak256("other input"), out, 0), ev, "other input");
+        _no(v, _digest(inp, out, SOME_CONTEXT), ev, "context differs from evidence");
+        // Public values claiming FLAG, with a digest that matches them: only the proof can catch this.
+        bytes memory flagValues = abi.encode(_model(), _policy(), inp, flagOut);
+        _no(v, _digest(inp, flagOut, 0), abi.encode(flagValues, bytes32(0), nativeProof), "FLAG values");
+        _no(
+            v,
+            _digest(inp, out, 0),
+            abi.encode(nativePublicValues, bytes32(0), _flipped(nativeProof)),
+            "flipped proof byte"
+        );
+        _no(
+            v,
+            _digest(inp, out, 0),
+            abi.encode(nativePublicValues, bytes32(0), wrappedProof),
+            "proof of the other variant"
+        );
+        NativeValuesZkVmVerifier wrongKey =
+            new NativeValuesZkVmVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
+        _no(wrongKey, _digest(inp, out, 0), ev, "wrong program key");
+        NativeValuesZkVmVerifier wrongModel = new NativeValuesZkVmVerifier(
+            SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR, keccak256("other model"), _policy(), keccak256("other model"), _policy()
+        );
+        _no(wrongModel, _digest(inp, out, 0), ev, "other pinned model");
+        NativeValuesZkVmVerifier wrongPolicy = new NativeValuesZkVmVerifier(
+            SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR, _model(), keccak256("other policy"), _model(), keccak256("other policy")
+        );
+        _no(wrongPolicy, _digest(inp, out, 0), ev, "other pinned policy");
+    }
+
+    function test_WrappedVerifierAcceptsD1() public {
+        if (!_requireSepoliaFork()) return;
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        (bool ok, AssuranceClass cls) = v.verifyInference(_digest(_input(), _output(), 0), wrappedProof);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies");
+    }
+
+    function test_WrappedVerifierNegativeControls() public {
+        if (!_requireSepoliaFork()) return;
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        bytes32 inp = _input();
+        bytes32 out = _output();
+        _no(v, _digest(inp, keccak256(abi.encodePacked(FLAG, END)), 0), wrappedProof, "FLAG output");
+        _no(v, _digest(keccak256("other input"), out, 0), wrappedProof, "other input");
+        // The proof fixes context = 0 at proving time.
+        _no(v, _digest(inp, out, SOME_CONTEXT), wrappedProof, "other context");
+        _no(v, _digest(inp, out, 0), _flipped(wrappedProof), "flipped proof byte");
+        _no(v, _digest(inp, out, 0), nativeProof, "proof of the other variant");
+        ZkVmWrappedVerifier wrongKey = new ZkVmWrappedVerifier(SP1_GATEWAY, NATIVE_VKEY, SP1_SELECTOR);
+        _no(wrongKey, _digest(inp, out, 0), wrappedProof, "wrong program key");
+    }
+
+    event log_named_uint(string key, uint256 val);
+
+    /// @notice A malformed proof is rejected and costs the caller at most about ZKVM_PROOF_GAS_LIMIT, whatever gas
+    /// the caller forwards. Before the cap, it consumed 93,900,292 of 100,000,000 forwarded gas.
+    function test_FlippedProofGasIsCapped() public {
+        if (!_requireSepoliaFork()) return;
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        bytes32 d = _digest(_input(), _output(), 0);
+        bytes memory bad = _flipped(wrappedProof);
+        uint256[3] memory caps = [uint256(3_000_000), 10_000_000, 100_000_000];
+        for (uint256 i = 0; i < caps.length; i++) {
+            uint256 before = gasleft();
+            (bool ok, AssuranceClass cls) = v.verifyInference{gas: caps[i]}(d, bad);
+            uint256 used = before - gasleft();
+            emit log_named_uint("flipped proof, gas used", used);
+            assertTrue(!ok && cls == AssuranceClass.Unverified, "flipped proof rejected");
+            assertLe(used, ZKVM_PROOF_GAS_LIMIT + 60_000, "bounded by the cap");
+        }
+        uint256 b2 = gasleft();
+        (bool ok2,) = v.verifyInference{gas: 3_000_000}(d, wrappedProof);
+        emit log_named_uint("valid proof, gas used", b2 - gasleft());
+        assertTrue(ok2, "valid proof still verifies under the cap");
+    }
+
+    /// @notice With too little gas, the real D1 proof either verifies or reverts with InsufficientProofGas; it is
+    /// never reported invalid. Logs the lowest swept gas at which it verifies.
+    function test_ValidProofUnderLowGasIsNeverReportedInvalid() public {
+        if (!_requireSepoliaFork()) return;
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_GATEWAY, WRAPPED_VKEY, SP1_SELECTOR);
+        bytes32 d = _digest(_input(), _output(), 0);
+        uint256 lowest;
+        for (uint256 g = 60_000; g <= 1_100_000; g += 20_000) {
+            try v.verifyInference{gas: g}(d, wrappedProof) returns (bool ok, AssuranceClass cls) {
+                assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "valid or revert, never invalid");
+                if (lowest == 0) lowest = g;
+            } catch (bytes memory reason) {
+                assertEq(bytes4(reason), InsufficientProofGas.selector, "starved call reverts");
+            }
+        }
+        emit log_named_uint("lowest swept gas that verifies", lowest);
+        assertTrue(lowest != 0, "verifies somewhere in the sweep");
+    }
+
+    function _no(IInferenceVerifier v, bytes32 digest, bytes memory evidence, string memory why) internal view {
+        (bool ok, AssuranceClass cls) = v.verifyInference(digest, evidence);
+        assertTrue(!ok && cls == AssuranceClass.Unverified, why);
+    }
+}
