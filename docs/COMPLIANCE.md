@@ -28,10 +28,10 @@ Test names refer to [test/VerifiableInference.t.sol](../test/VerifiableInference
 | 2. Only supported non-zero classes on success; bit 0 of the mask is 0 | MUST | `test_ReferenceAssuranceMasksAndGracePeriod` (every reference verifier mask), `test_AssuranceSpoofingAndMaskEnforcement` (gate rejects `Unverified` and bit 0) |
 | 3. Signatures over `\x19\x01 \|\| domainSeparator \|\| claimDigest` | SHOULD | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` (cross-chain replay fails) |
 | 3. EIP-2 low-`s` bound for secp256k1 | MUST | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` (high-`s` fails) |
-| 3. ERC-1271 contract signers | SHOULD | `test_Erc1271ContractSignerAttestation` |
+| 3. ERC-1271 contract signers | SHOULD | `test_Erc1271ContractSignerAttestation`; EOA and contract signers are registered separately, so code at an EOA (an EIP-7702 delegation) cannot sign for it: `test_DelegatedEoaCannotAttestThroughErc1271` |
 | 4. Native public values: verify, recompute, check pins, rebuild, compare | MUST if used | `test_NativeValuesAdapterRebuildsClaimDigest`, `test_NativeValuesAdapterClaimFieldMismatches`, `test_NativeValuesAdapterNativeValueTampering` |
 | 4. Never accept a claim or digest from `evidence` without recomputation | MUST | Same as above; `ZkVmWrappedVerifier` binds `abi.encode(claimDigest)` as the only public value |
-| 5. Publish a soundness descriptor with the deployment | SHOULD | [SOUNDNESS_DESCRIPTOR.md](SOUNDNESS_DESCRIPTOR.md); no deployments exist yet |
+| 5. Publish a soundness descriptor with the deployment | SHOULD | [SOUNDNESS_DESCRIPTOR.md](SOUNDNESS_DESCRIPTOR.md); no deployments exist yet. The descriptor's verifier version is enforced by the pinned `proofSelector`: `test_ZkVmAdaptersEnforcePinnedProofSelector` |
 
 ## `IAsyncInferenceVerifier` (`0x5f497785`)
 

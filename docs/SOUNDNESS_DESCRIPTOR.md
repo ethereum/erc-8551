@@ -14,7 +14,7 @@ Each deployment of a reference verifier records one JSON object per verifier add
 | `systemId` | string | Inner proving system and version, for example `zkvm-inference@b428baf` |
 | `innerVerifierCommitment` | bytes32 or string | Commit or hash of the inner verifier or guest program source |
 | `outerProgramVKey` | bytes32 | Verification key pinned in the contract (`programVKey` or `guestProgramVKey`) |
-| `outerVerifier` | object | Gateway address, proof system (for example `SP1 Groth16 BN254`), and version |
+| `outerVerifier` | object | Gateway address, its owner (or `none`), proof system (for example `SP1 Groth16 BN254`), version, and the 4-byte `proofSelector` pinned in the contract (`0x00000000` only when the gateway is a single immutable verifier) |
 | `trustedSetup` | string | Ceremony or setup the outer and inner proofs rely on, or `none` |
 | `statedSoundness` | string | Soundness the inner system states, with its source, or `none stated` |
 | `modelCommitment` | object | The pinned value and the preimage fields (`systemId`, `innerVerifierCommitment`, `nativeModelCommitment`, `pinnedFilesHash`) with the list of pinned files |
@@ -31,7 +31,7 @@ Each deployment of a reference verifier records one JSON object per verifier add
   "systemId": "zkvm-inference@b428baf",
   "innerVerifierCommitment": "b428baf966918c88d967ab99ba1d1b359343deef",
   "outerProgramVKey": "0x...",
-  "outerVerifier": { "gateway": "0x...", "proofSystem": "<for example SP1 Groth16 BN254>", "version": "<pinned version>" },
+  "outerVerifier": { "gateway": "0x...", "gatewayOwner": "<owner address, or none>", "proofSystem": "<for example SP1 Groth16 BN254>", "version": "<pinned version>", "proofSelector": "0x..." },
   "trustedSetup": "<ceremony or setup, or none>",
   "statedSoundness": "<soundness the inner and outer systems state, with source, or none stated>",
   "modelCommitment": {

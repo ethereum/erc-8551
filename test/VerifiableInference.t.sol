@@ -221,7 +221,7 @@ contract VerifiableInferenceTest is TestBase {
 
         signerAddr = vm.addr(SIGNER_PK);
         gateway = new MockZkVmGateway();
-        zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY);
+        zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, bytes4(0));
         signerVerifier = new Eip712SignerVerifier("ERCVerifiableInference", "1", signerAddr);
         asyncVerifier = new AsyncSettlementVerifier(1 ether, 7 days, challenger, aggregator);
 
@@ -529,7 +529,7 @@ contract VerifiableInferenceTest is TestBase {
 
     function test_AssuranceSpoofingAndMaskEnforcement() public {
         vm.expectRevert(ZkVmWrappedVerifier.ZeroAddress.selector);
-        new ZkVmWrappedVerifier(IZkVmVerifierGateway(address(0)), GUEST_VKEY);
+        new ZkVmWrappedVerifier(IZkVmVerifierGateway(address(0)), GUEST_VKEY, bytes4(0));
 
         ReferenceWithdrawalGate.GateConfig memory badCfg = ReferenceWithdrawalGate.GateConfig({
             verifier: address(zkVerifier),
@@ -839,7 +839,7 @@ contract VerifiableInferenceTest is TestBase {
     function test_Erc1271ContractSignerAttestation() public {
         uint256 ownerPk = 0xB0B;
         MockErc1271Wallet wallet = new MockErc1271Wallet(vm.addr(ownerPk));
-        signerVerifier.setSigner(address(wallet), true);
+        signerVerifier.setContractSigner(address(wallet), true);
 
         bytes32 claimDigest = InferenceClaims.hashClaim(
             InferenceClaim({
@@ -876,13 +876,68 @@ contract VerifiableInferenceTest is TestBase {
         wallet.setMode(MockErc1271Wallet.Mode.Honest);
 
         // Negative control: a revoked wallet no longer attests.
-        signerVerifier.setSigner(address(wallet), false);
+        signerVerifier.setContractSigner(address(wallet), false);
         (bool okRevoked,) = signerVerifier.verifyInference(claimDigest, evidence);
         assertFalse(okRevoked, "revoked ERC-1271 wallet must fail");
 
         // Negative control: an authorized EOA named in the contract-signer encoding does not bypass ecrecover rules.
         (bool okEoaEncoded,) = signerVerifier.verifyInference(claimDigest, abi.encode(signerAddr, sig));
         assertFalse(okEoaEncoded, "codeless signer in ERC-1271 encoding must fail");
+
+        // Negative control: an EOA-registered wallet address is not a contract signer.
+        signerVerifier.setSigner(address(wallet), true);
+        (bool okWrongKind,) = signerVerifier.verifyInference(claimDigest, evidence);
+        assertFalse(okWrongKind, "wallet registered as an EOA signer must not attest through ERC-1271");
+    }
+
+    /// @notice Negative control: code at an authorized EOA (an EIP-7702 delegation, simulated with `etch`) must not
+    ///         let that code sign for the EOA through ERC-1271. The EOA key alone authorizes the EOA.
+    function test_DelegatedEoaCannotAttestThroughErc1271() public {
+        uint256 sessionPk = 0x5E55;
+        MockErc1271Wallet delegate = new MockErc1271Wallet(vm.addr(sessionPk));
+        vm.etch(signerAddr, address(delegate).code);
+
+        bytes32 claimDigest = keccak256("any-claim");
+        bytes32 typedDigest = keccak256(abi.encodePacked("\x19\x01", signerVerifier.domainSeparator(), claimDigest));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(sessionPk, typedDigest);
+        (bool ok, AssuranceClass cls) =
+            signerVerifier.verifyInference(claimDigest, abi.encode(signerAddr, abi.encodePacked(r, s, v)));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "delegate code must not sign for an authorized EOA");
+
+        (v, r, s) = vm.sign(SIGNER_PK, typedDigest);
+        (ok, cls) = signerVerifier.verifyInference(claimDigest, abi.encodePacked(r, s, v));
+        assertTrue(ok && cls == AssuranceClass.SignerAttested, "the EOA key still attests");
+    }
+
+    /// @notice Negative controls: a pinned proof selector rejects proofs for any other verifier route.
+    function test_ZkVmAdaptersEnforcePinnedProofSelector() public {
+        bytes4 sel = 0x4388a21c;
+        ZkVmWrappedVerifier wrapped = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, sel);
+        bytes32 digest = keccak256("claim");
+        // The mock gateway keys seals by their first 4 bytes, so each seal here is exactly one selector long.
+        bytes memory good = abi.encodePacked(sel);
+        bytes memory otherRoute = abi.encodePacked(bytes4(0x11223344));
+        gateway.allow(GUEST_VKEY, abi.encode(digest), good);
+        gateway.allow(GUEST_VKEY, abi.encode(digest), otherRoute);
+        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a2");
+        (bool ok, AssuranceClass cls) = wrapped.verifyInference(digest, good);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "pinned route verifies");
+        (ok, cls) = wrapped.verifyInference(digest, otherRoute);
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "other route must fail");
+        (ok, cls) = wrapped.verifyInference(digest, hex"4388a2");
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "proof shorter than a selector must fail");
+
+        NativeFixture memory f = _nativeFixture();
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, sel, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy);
+        gateway.allow(GUEST_VKEY, f.publicValues, good);
+        gateway.allow(GUEST_VKEY, f.publicValues, otherRoute);
+        (ok, cls) = nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, good));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "native pinned route verifies");
+        (ok, cls) = nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, otherRoute));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "native other route must fail");
+        assertEq(bytes32(nv.proofSelector()), bytes32(sel), "selector exposed");
+        assertEq(bytes32(wrapped.proofSelector()), bytes32(sel), "selector exposed");
     }
 
     struct NativeFixture {
@@ -900,7 +955,9 @@ contract VerifiableInferenceTest is TestBase {
     function _nativeFixture() private returns (NativeFixture memory f) {
         f.nativeModel = keccak256("sha256-of-int-weights");
         f.nativePolicy = keccak256("greedy-p512-o512");
-        f.nv = new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy);
+        f.nv = new NativeValuesZkVmVerifier(
+            gateway, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy
+        );
         f.inputC = keccak256("prompt-token-ids");
         f.outputC = keccak256("reply-token-ids-with-eos");
         f.ctx = InferenceClaims.actionContext(address(this), bytes32(uint256(7)));
@@ -975,7 +1032,7 @@ contract VerifiableInferenceTest is TestBase {
     function test_NativeValuesAdapterRejectsZeroGateway() public {
         vm.expectRevert(NativeValuesZkVmVerifier.ZeroAddress.selector);
         new NativeValuesZkVmVerifier(
-            IZkVmVerifierGateway(address(0)), GUEST_VKEY, MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
+            IZkVmVerifierGateway(address(0)), GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
         );
     }
 
@@ -1014,8 +1071,9 @@ contract VerifiableInferenceTest is TestBase {
         uint8 wrapped = uint8(1) << uint8(AssuranceClass.WrappedValidityProof);
         uint8 signer = uint8(1) << uint8(AssuranceClass.SignerAttested);
         uint8 validity = uint8(1) << uint8(AssuranceClass.ValidityProof);
-        NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p"));
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
+            gateway, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
+        );
 
         assertEq(uint256(zkVerifier.supportedAssuranceClasses()), uint256(wrapped), "zkVerifier mask");
         assertEq(uint256(nv.supportedAssuranceClasses()), uint256(wrapped), "native-values mask");

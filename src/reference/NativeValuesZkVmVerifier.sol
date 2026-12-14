@@ -20,6 +20,10 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
     IZkVmVerifierGateway public immutable gateway;
     /// @notice Pinned verification key of the guest program.
     bytes32 public immutable programVKey;
+    /// @notice Pinned 4-byte verifier selector that must prefix the proof, or zero when `gateway` is a single
+    ///         immutable verifier version. Set it whenever `gateway` routes proofs by selector (such as an SP1 or
+    ///         RISC Zero gateway), so neither the prover nor the gateway owner can pick another verifier version.
+    bytes4 public immutable proofSelector;
     /// @notice Pinned ERC-8551 `modelCommitment` covering every file the inner verifier reads.
     bytes32 public immutable modelCommitment;
     /// @notice Pinned ERC-8551 `policyCommitment` covering every parameter the inner verifier checks.
@@ -34,6 +38,7 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
     constructor(
         IZkVmVerifierGateway gateway_,
         bytes32 programVKey_,
+        bytes4 proofSelector_,
         bytes32 modelCommitment_,
         bytes32 policyCommitment_,
         bytes32 nativeModelCommitment_,
@@ -42,6 +47,7 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
         if (address(gateway_) == address(0)) revert ZeroAddress();
         gateway = gateway_;
         programVKey = programVKey_;
+        proofSelector = proofSelector_;
         modelCommitment = modelCommitment_;
         policyCommitment = policyCommitment_;
         nativeModelCommitment = nativeModelCommitment_;
@@ -81,6 +87,9 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
             })
         );
         if (rebuilt != claimDigest) return (false, AssuranceClass.Unverified);
+        if (proofSelector != bytes4(0) && (proofBytes.length < 4 || bytes4(proofBytes) != proofSelector)) {
+            return (false, AssuranceClass.Unverified);
+        }
 
         try gateway.verifyProof(programVKey, publicValues, proofBytes) {
             return (true, AssuranceClass.WrappedValidityProof);

@@ -13,6 +13,7 @@ interface Vm {
     function addr(uint256 privateKey) external pure returns (address);
     function expectRevert(bytes calldata revertData) external;
     function expectRevert(bytes4 revertSelector) external;
+    function etch(address target, bytes calldata newRuntimeBytecode) external;
 }
 
 /// @title TestBase

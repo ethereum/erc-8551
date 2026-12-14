@@ -289,7 +289,7 @@ contract ReferenceWithdrawalGateInvariantTest is TestBase {
         vm.warp(1_700_000_000);
 
         InvariantMockZkGateway gateway = new InvariantMockZkGateway();
-        ZkVmWrappedVerifier zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY);
+        ZkVmWrappedVerifier zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, bytes4(0));
         Eip712SignerVerifier signerVerifier =
             new Eip712SignerVerifier("ERCVerifiableInference", "1", vm.addr(SIGNER_PK));
 

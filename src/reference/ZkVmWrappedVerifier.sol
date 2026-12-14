@@ -17,13 +17,18 @@ contract ZkVmWrappedVerifier is IInferenceVerifier {
     IZkVmVerifierGateway public immutable gateway;
     /// @notice Pinned verification key for the guest verifier program.
     bytes32 public immutable guestProgramVKey;
+    /// @notice Pinned 4-byte verifier selector that must prefix the proof, or zero when `gateway` is a single
+    ///         immutable verifier version. Set it whenever `gateway` routes proofs by selector (such as an SP1 or
+    ///         RISC Zero gateway), so neither the prover nor the gateway owner can pick another verifier version.
+    bytes4 public immutable proofSelector;
 
     error ZeroAddress();
 
-    constructor(IZkVmVerifierGateway gateway_, bytes32 guestProgramVKey_) {
+    constructor(IZkVmVerifierGateway gateway_, bytes32 guestProgramVKey_, bytes4 proofSelector_) {
         if (address(gateway_) == address(0)) revert ZeroAddress();
         gateway = gateway_;
         guestProgramVKey = guestProgramVKey_;
+        proofSelector = proofSelector_;
     }
 
     /// @inheritdoc IERC165
@@ -43,6 +48,9 @@ contract ZkVmWrappedVerifier is IInferenceVerifier {
         override
         returns (bool valid, AssuranceClass assurance)
     {
+        if (proofSelector != bytes4(0) && (evidence.length < 4 || bytes4(evidence[:4]) != proofSelector)) {
+            return (false, AssuranceClass.Unverified);
+        }
         try gateway.verifyProof(guestProgramVKey, abi.encode(claimDigest), evidence) {
             return (true, AssuranceClass.WrappedValidityProof);
         } catch {
