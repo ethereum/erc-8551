@@ -1078,9 +1078,9 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 np = keccak256("native-policy");
         GasBurningGateway burner = new GasBurningGateway();
         IInferenceVerifier[2] memory vs = [
-            IInferenceVerifier(address(new ZkVmWrappedVerifier(burner, GUEST_VKEY, bytes4(0)))),
+            IInferenceVerifier(address(new ZkVmWrappedVerifier(burner, GUEST_VKEY, PROOF_SELECTOR))),
             IInferenceVerifier(
-                address(new NativeValuesZkVmVerifier(burner, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np))
+                address(new NativeValuesZkVmVerifier(burner, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np))
             )
         ];
         bytes memory pv = abi.encode(nm, np, keccak256("in"), keccak256("out"));
@@ -1093,7 +1093,7 @@ contract VerifiableInferenceTest is TestBase {
                 context: bytes32(0)
             })
         );
-        bytes[2] memory evidence = [bytes(hex"5ea15ea1"), abi.encode(pv, bytes32(0), hex"5ea15ea1")];
+        bytes[2] memory evidence = [bytes(hex"4388a21c5ea15ea1"), abi.encode(pv, bytes32(0), hex"4388a21c5ea15ea1")];
         for (uint256 i = 0; i < 2; i++) {
             uint256 before = gasleft();
             (bool ok, AssuranceClass cls) = vs[i].verifyInference{gas: 20_000_000}(digest, evidence[i]);
@@ -1106,20 +1106,20 @@ contract VerifiableInferenceTest is TestBase {
     /// @notice Too little gas to forward the full cap reverts instead of reporting a valid proof as invalid.
     function test_ZkVmProofGasStarvationReverts() public {
         GasHungryGateway hungry = new GasHungryGateway();
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, bytes4(0));
-        (bool ok, AssuranceClass cls) = v.verifyInference{gas: 5_000_000}(bytes32(uint256(1)), hex"5ea15ea1");
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
+        (bool ok, AssuranceClass cls) = v.verifyInference{gas: 5_000_000}(bytes32(uint256(1)), hex"4388a21c5ea15ea1");
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies");
         // A valid proof needs only the gas it uses, not the whole cap, so ordinary gas estimation works.
-        (ok, cls) = v.verifyInference{gas: 300_000}(bytes32(uint256(1)), hex"5ea15ea1");
+        (ok, cls) = v.verifyInference{gas: 300_000}(bytes32(uint256(1)), hex"4388a21c5ea15ea1");
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "modest gas verifies");
         vm.expectRevert(InsufficientProofGas.selector);
-        v.verifyInference{gas: 150_000}(bytes32(uint256(1)), hex"5ea15ea1");
+        v.verifyInference{gas: 150_000}(bytes32(uint256(1)), hex"4388a21c5ea15ea1");
 
         // A nested gateway returns each frame's 1/64 reserve on failure, so a starved valid proof can leave the
         // adapter more than 1/63 of the cap. Sweep caller gas below and around the inner cost: never a false "invalid".
-        ZkVmWrappedVerifier nested = new ZkVmWrappedVerifier(new NestedGasHungryGateway(), GUEST_VKEY, bytes4(0));
+        ZkVmWrappedVerifier nested = new ZkVmWrappedVerifier(new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR);
         for (uint256 g = 600_000; g <= 1_200_000; g += 25_000) {
-            try nested.verifyInference{gas: g}(bytes32(uint256(1)), hex"5ea15ea1") returns (
+            try nested.verifyInference{gas: g}(bytes32(uint256(1)), hex"4388a21c5ea15ea1") returns (
                 bool okN, AssuranceClass clsN
             ) {
                 assertTrue(okN && clsN == AssuranceClass.WrappedValidityProof, "nested: valid or revert, never invalid");
@@ -1131,7 +1131,7 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
         NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np);
+            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
         bytes memory pv = abi.encode(nm, np, keccak256("in"), keccak256("out"));
         bytes32 digest = InferenceClaims.hashClaim(
             InferenceClaim({
@@ -1142,7 +1142,7 @@ contract VerifiableInferenceTest is TestBase {
                 context: bytes32(0)
             })
         );
-        bytes memory ev = abi.encode(pv, bytes32(0), hex"5ea15ea1");
+        bytes memory ev = abi.encode(pv, bytes32(0), hex"4388a21c5ea15ea1");
         (ok, cls) = nv.verifyInference{gas: 5_000_000}(digest, ev);
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies (native)");
         vm.expectRevert(InsufficientProofGas.selector);
@@ -1153,8 +1153,8 @@ contract VerifiableInferenceTest is TestBase {
     ///         evidence into the gateway call's memory happens before the gas check, never between it and the call.
     function test_ZkVmProofGasStarvationWithLargeEvidence() public {
         GasHungryGateway hungry = new GasHungryGateway();
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, bytes4(0));
-        bytes memory padded = new bytes(700_000);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
+        bytes memory padded = _selectorPadded(700_000);
         for (uint256 g = 1_000_000; g <= 1_500_000; g += 20_000) {
             _assertValidOrStarved(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), padded)), g);
         }
@@ -1162,7 +1162,7 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
         NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np);
+            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
         InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
         _register(r, MODEL_ID, nv);
         InferenceClaim memory claim = InferenceClaim({
@@ -1173,7 +1173,7 @@ contract VerifiableInferenceTest is TestBase {
             context: bytes32(0)
         });
         bytes memory sub =
-            abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), new bytes(500_000));
+            abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), _selectorPadded(500_000));
         bytes memory call =
             abi.encodeCall(r.verifyInference, (InferenceClaims.hashClaim(claim), abi.encode(claim, sub)));
         for (uint256 g = 3_800_000; g <= 5_000_000; g += 50_000) {
@@ -1181,15 +1181,23 @@ contract VerifiableInferenceTest is TestBase {
         }
     }
 
+    /// @dev Zero-filled proof of `length` bytes that starts with the pinned selector, so it reaches the gateway.
+    function _selectorPadded(uint256 length) private pure returns (bytes memory proof) {
+        proof = new bytes(length);
+        for (uint256 i; i < 4; ++i) {
+            proof[i] = PROOF_SELECTOR[i];
+        }
+    }
+
     /// @notice A gateway address without code must never make a proof verify.
     function test_ZkVmCodelessGatewayNeverVerifies() public {
         IZkVmVerifierGateway none = IZkVmVerifierGateway(address(0xC0DE1E55));
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(none, GUEST_VKEY, bytes4(0));
-        _assertNotValid(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), hex"5ea15ea1")));
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(none, GUEST_VKEY, PROOF_SELECTOR);
+        _assertNotValid(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), hex"4388a21c5ea15ea1")));
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
         NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(none, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np);
+            new NativeValuesZkVmVerifier(none, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
         bytes32 digest = InferenceClaims.hashClaim(
             InferenceClaim({
                 modelCommitment: MODEL_ID,
@@ -1199,7 +1207,8 @@ contract VerifiableInferenceTest is TestBase {
                 context: bytes32(0)
             })
         );
-        bytes memory ev = abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"5ea15ea1");
+        bytes memory ev =
+            abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"4388a21c5ea15ea1");
         _assertNotValid(address(nv), abi.encodeCall(nv.verifyInference, (digest, ev)));
     }
 
@@ -1354,7 +1363,7 @@ contract VerifiableInferenceTest is TestBase {
         }
 
         (bool okSeal, AssuranceClass clsSeal) =
-            r.verifyInference(f.digest, abi.encode(claim, abi.encode(f.publicValues, f.ctx, hex"deadbeef")));
+            r.verifyInference(f.digest, abi.encode(claim, abi.encode(f.publicValues, f.ctx, hex"4388a21cdeadbeef")));
         assertTrue(!okSeal && clsSeal == AssuranceClass.Unverified, "the model's own route checks the proof");
 
         InferenceClaim memory own = _copy(claim);
@@ -1375,7 +1384,7 @@ contract VerifiableInferenceTest is TestBase {
         InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
         AcceptAllVerifier acceptAll = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
         bytes memory ev = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, f.seal));
-        bytes memory forged = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, hex"deadbeef"));
+        bytes memory forged = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, hex"4388a21cdeadbeef"));
 
         _register(r, MODEL_ID, f.nv);
         vm.prank(ROUTER_OWNER);
@@ -1456,14 +1465,15 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
         NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
-            new NestedGasHungryGateway(), GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np
+            new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np
         );
         InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
         _register(r, MODEL_ID, nv);
         InferenceClaim memory c = InferenceClaim(MODEL_ID, keccak256("in"), keccak256("out"), POLICY_ID, 0);
         bytes32 digest = InferenceClaims.hashClaim(c);
-        bytes memory ev =
-            abi.encode(c, abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"5ea15ea1"));
+        bytes memory ev = abi.encode(
+            c, abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"4388a21c5ea15ea1")
+        );
 
         (bool ok, AssuranceClass cls) = r.verifyInference{gas: 5_000_000}(digest, ev);
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies");
@@ -1512,9 +1522,9 @@ contract VerifiableInferenceTest is TestBase {
         vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest));
         g.settleAction(id, out, abi.encode(relabelled, bytes("")));
 
-        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"5ea15ea1");
+        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a21c5ea15ea1");
         uint256 before = user.balance;
-        g.settleAction(id, out, abi.encode(claim, hex"5ea15ea1"));
+        g.settleAction(id, out, abi.encode(claim, hex"4388a21c5ea15ea1"));
         assertEq(user.balance, before + 2 ether, "routed proof releases the withdrawal");
     }
 

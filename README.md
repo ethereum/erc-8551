@@ -63,7 +63,7 @@ Expected output from `make check` (format check, build, unit + negative-control 
 
 ```text
 Compiler run successful!
-Ran 2 test suites: 37 tests passed, 0 failed, 0 skipped (37 total tests)
+Ran 2 test suites: 38 tests passed, 0 failed, 0 skipped (38 total tests)
 python3 scripts/check_hygiene.py
 Hygiene check passed across 33 file(s).
 ```
