@@ -20,9 +20,8 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
     IZkVmVerifierGateway public immutable gateway;
     /// @notice Pinned verification key of the guest program.
     bytes32 public immutable programVKey;
-    /// @notice Pinned 4-byte verifier selector that must prefix the proof, or zero when `gateway` is a single
-    ///         immutable verifier version. Set it whenever `gateway` routes proofs by selector (such as an SP1 or
-    ///         RISC Zero gateway), so neither the prover nor the gateway owner can pick another verifier version.
+    /// @notice Pinned 4-byte verifier selector that must prefix every proof. It is never zero, so neither the prover
+    ///         nor the owner of a routing gateway (such as SP1's or RISC Zero's) can pick another verifier version.
     bytes4 public immutable proofSelector;
     /// @notice Pinned ERC-8551 `modelCommitment` covering every file the inner verifier reads.
     bytes32 public immutable modelCommitment;
@@ -34,6 +33,7 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
     bytes32 public immutable nativePolicyCommitment;
 
     error ZeroAddress();
+    error ZeroProofSelector();
 
     constructor(
         IZkVmVerifierGateway gateway_,
@@ -45,6 +45,7 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
         bytes32 nativePolicyCommitment_
     ) {
         if (address(gateway_) == address(0)) revert ZeroAddress();
+        if (proofSelector_ == bytes4(0)) revert ZeroProofSelector();
         gateway = gateway_;
         programVKey = programVKey_;
         proofSelector = proofSelector_;
@@ -87,7 +88,7 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
             })
         );
         if (rebuilt != claimDigest) return (false, AssuranceClass.Unverified);
-        if (proofSelector != bytes4(0) && (proofBytes.length < 4 || bytes4(proofBytes) != proofSelector)) {
+        if (proofBytes.length < 4 || bytes4(proofBytes) != proofSelector) {
             return (false, AssuranceClass.Unverified);
         }
 

@@ -31,7 +31,7 @@ Test names refer to [test/VerifiableInference.t.sol](../test/VerifiableInference
 | 3. ERC-1271 contract signers | SHOULD | `test_Erc1271ContractSignerAttestation`; EOA and contract signers are registered separately, so code at an EOA (an EIP-7702 delegation) cannot sign for it: `test_DelegatedEoaCannotAttestThroughErc1271` |
 | 4. Native public values: verify, recompute, check pins, rebuild, compare | MUST if used | `test_NativeValuesAdapterRebuildsClaimDigest`, `test_NativeValuesAdapterClaimFieldMismatches`, `test_NativeValuesAdapterNativeValueTampering` |
 | 4. Never accept a claim or digest from `evidence` without recomputation | MUST | Same as above; `ZkVmWrappedVerifier` binds `abi.encode(claimDigest)` as the only public value |
-| 5. Publish a soundness descriptor with the deployment | SHOULD | [SOUNDNESS_DESCRIPTOR.md](SOUNDNESS_DESCRIPTOR.md); no deployments exist yet. The descriptor's verifier version is enforced by the pinned `proofSelector`: `test_ZkVmAdaptersEnforcePinnedProofSelector` |
+| 5. Publish a soundness descriptor with the deployment | SHOULD | [SOUNDNESS_DESCRIPTOR.md](SOUNDNESS_DESCRIPTOR.md); no deployments exist yet. The descriptor's verifier version is enforced by the pinned `proofSelector`, which the constructors require to be non-zero: `test_ZkVmAdaptersEnforcePinnedProofSelector`, `test_ZkVmAdaptersRejectZeroProofSelector` |
 
 ## `IAsyncInferenceVerifier` (`0x5f497785`)
 
