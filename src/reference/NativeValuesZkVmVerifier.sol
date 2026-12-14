@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {IERC165, AssuranceClass, InferenceClaim, InferenceClaims, IInferenceVerifier} from "../VerifiableInference.sol";
-import {IZkVmVerifierGateway, ZKVM_PROOF_GAS_LIMIT, revertIfProofGasStarved} from "./ZkVmWrappedVerifier.sol";
+import {IZkVmVerifierGateway, callZkVmGateway} from "./ZkVmWrappedVerifier.sol";
 
 /// @title NativeValuesZkVmVerifier
 /// @notice Adapter for zkVM guests that commit their own native public values instead of `claimDigest`
@@ -94,13 +94,10 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
             return (false, AssuranceClass.Unverified);
         }
 
-        uint256 gasBefore = gasleft();
-        try gateway.verifyProof{gas: ZKVM_PROOF_GAS_LIMIT}(programVKey, publicValues, proofBytes) {
-            return (true, AssuranceClass.WrappedValidityProof);
-        } catch {
-            revertIfProofGasStarved(gasBefore);
-            return (false, AssuranceClass.Unverified);
-        }
+        bytes memory data = abi.encodeCall(IZkVmVerifierGateway.verifyProof, (programVKey, publicValues, proofBytes));
+        return callZkVmGateway(gateway, data)
+            ? (true, AssuranceClass.WrappedValidityProof)
+            : (false, AssuranceClass.Unverified);
     }
 
     /// @notice Decodes the guest's native public values, checks native model and policy against the pins, and returns

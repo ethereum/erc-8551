@@ -17,13 +17,24 @@ uint256 constant ZKVM_PROOF_GAS_LIMIT = 1_000_000;
 /// @notice The caller left too little gas to forward `ZKVM_PROOF_GAS_LIMIT` to the gateway.
 error InsufficientProofGas();
 
-/// @dev Called after a failed gateway call, with `gasBefore = gasleft()` read just before it. A call receives at most
-///      63/64 of the gas left at the call (EIP-150). Unless `gasBefore` was enough for the call to receive the full
-///      `ZKVM_PROOF_GAS_LIMIT`, the failure may come from the caller's gas limit rather than the proof, so this reverts
-///      instead of letting a valid proof be reported as `(false, Unverified)`. The check depends only on `gasBefore`,
-///      so it holds however many call frames the gateway uses; the margin covers the call's own cost.
-function revertIfProofGasStarved(uint256 gasBefore) pure {
-    if (gasBefore < ZKVM_PROOF_GAS_LIMIT + ZKVM_PROOF_GAS_LIMIT / 63 + 20_000) revert InsufficientProofGas();
+/// @dev Calls `gateway` with the already-encoded `verifyProof` calldata, forwarding at most `ZKVM_PROOF_GAS_LIMIT`, and
+///      returns whether it accepted. The calldata is built before `gasleft()` is read and the call copies no return
+///      data, so evidence of any size costs nothing between the gas check and the call; the 20,000 margin only covers
+///      the call itself. A call receives at most 63/64 of the gas left at the call (EIP-150). If the call fails and
+///      the gas left before it could not cover the full cap, the failure may come from the caller's gas limit rather
+///      than the proof, so this reverts with `InsufficientProofGas` instead of letting a valid proof be reported as
+///      `(false, Unverified)`. The check depends only on the gas left before the call, so it holds however many call
+///      frames the gateway uses. A gateway address without code never accepts.
+function callZkVmGateway(IZkVmVerifierGateway gateway, bytes memory data) view returns (bool accepted) {
+    address target = address(gateway);
+    if (target.code.length == 0) return false;
+    uint256 gasBefore = gasleft();
+    assembly ("memory-safe") {
+        accepted := staticcall(ZKVM_PROOF_GAS_LIMIT, target, add(data, 32), mload(data), 0, 0)
+    }
+    if (!accepted && gasBefore < ZKVM_PROOF_GAS_LIMIT + ZKVM_PROOF_GAS_LIMIT / 63 + 20_000) {
+        revert InsufficientProofGas();
+    }
 }
 
 /// @title ZkVmWrappedVerifier
@@ -70,12 +81,10 @@ contract ZkVmWrappedVerifier is IInferenceVerifier {
         if (evidence.length < 4 || bytes4(evidence[:4]) != proofSelector) {
             return (false, AssuranceClass.Unverified);
         }
-        uint256 gasBefore = gasleft();
-        try gateway.verifyProof{gas: ZKVM_PROOF_GAS_LIMIT}(guestProgramVKey, abi.encode(claimDigest), evidence) {
-            return (true, AssuranceClass.WrappedValidityProof);
-        } catch {
-            revertIfProofGasStarved(gasBefore);
-            return (false, AssuranceClass.Unverified);
-        }
+        bytes memory data =
+            abi.encodeCall(IZkVmVerifierGateway.verifyProof, (guestProgramVKey, abi.encode(claimDigest), evidence));
+        return callZkVmGateway(gateway, data)
+            ? (true, AssuranceClass.WrappedValidityProof)
+            : (false, AssuranceClass.Unverified);
     }
 }

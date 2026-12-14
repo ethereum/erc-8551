@@ -2,7 +2,7 @@
   "chainId": 11155111,
   "status": "not deployed yet: addresses and transactions are filled in after script/DeployFlashProveD1.s.sol is broadcast to Sepolia",
   "script": "script/DeployFlashProveD1.s.sol",
-  "rehearsal": "Anvil fork of Sepolia at block 12317755: all 5 transactions succeeded. Gas: router deployment 684,500; NativeValuesZkVmVerifier deployment 509,591; registerRoute 73,231; VerifiedClaimLog deployment 200,603; record D1 through the router 270,850. The same record sent straight to NativeValuesZkVmVerifier used 260,637 (routing adds 10,213 gas per transaction, with 896 rather than 672 evidence bytes).",
+  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after the proofSelector pin and the encode-then-check gateway call: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,709,946; NativeValuesZkVmVerifier deployment 3,929,556; registerRoute 243,771; VerifiedClaimLog deployment 1,261,065; record D1 through the router 266,648. The same record sent straight to NativeValuesZkVmVerifier used 256,035, so routing adds 10,613 gas per transaction (266,648 - 256,035). Deployment and storage costs are several times higher than in the earlier rehearsal (router 684,500, registerRoute 73,231). The earlier run used another Anvil version; the cause of the difference was not isolated.",
   "claimLog": {
     "address": null,
     "contract": "VerifiedClaimLog",

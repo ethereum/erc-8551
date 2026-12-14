@@ -1149,6 +1149,81 @@ contract VerifiableInferenceTest is TestBase {
         nv.verifyInference{gas: 150_000}(digest, ev);
     }
 
+    /// @notice Large evidence must not let a starved valid proof be reported as `(false, Unverified)`: copying the
+    ///         evidence into the gateway call's memory happens before the gas check, never between it and the call.
+    function test_ZkVmProofGasStarvationWithLargeEvidence() public {
+        GasHungryGateway hungry = new GasHungryGateway();
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, bytes4(0));
+        bytes memory padded = new bytes(700_000);
+        for (uint256 g = 1_000_000; g <= 1_500_000; g += 20_000) {
+            _assertValidOrStarved(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), padded)), g);
+        }
+
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np);
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, nv);
+        InferenceClaim memory claim = InferenceClaim({
+            modelCommitment: MODEL_ID,
+            inputCommitment: keccak256("in"),
+            outputCommitment: keccak256("out"),
+            policyCommitment: POLICY_ID,
+            context: bytes32(0)
+        });
+        bytes memory sub =
+            abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), new bytes(500_000));
+        bytes memory call =
+            abi.encodeCall(r.verifyInference, (InferenceClaims.hashClaim(claim), abi.encode(claim, sub)));
+        for (uint256 g = 3_800_000; g <= 5_000_000; g += 50_000) {
+            _assertValidOrStarved(address(r), call, g);
+        }
+    }
+
+    /// @notice A gateway address without code must never make a proof verify.
+    function test_ZkVmCodelessGatewayNeverVerifies() public {
+        IZkVmVerifierGateway none = IZkVmVerifierGateway(address(0xC0DE1E55));
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(none, GUEST_VKEY, bytes4(0));
+        _assertNotValid(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), hex"5ea15ea1")));
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(none, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, nm, np);
+        bytes32 digest = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: keccak256("in"),
+                outputCommitment: keccak256("out"),
+                policyCommitment: POLICY_ID,
+                context: bytes32(0)
+            })
+        );
+        bytes memory ev = abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"5ea15ea1");
+        _assertNotValid(address(nv), abi.encodeCall(nv.verifyInference, (digest, ev)));
+    }
+
+    function _assertValidOrStarved(address target, bytes memory call, uint256 g) private view {
+        (bool ok, bytes memory ret) = target.staticcall{gas: g}(call);
+        if (ok) {
+            (bool valid, AssuranceClass cls) = abi.decode(ret, (bool, AssuranceClass));
+            assertTrue(valid && cls == AssuranceClass.WrappedValidityProof, "large evidence: valid or revert");
+        } else {
+            // A starved call reverts, with InsufficientProofGas or by running out of gas (empty revert data).
+            assertTrue(
+                ret.length == 0 || bytes4(ret) == InsufficientProofGas.selector, "large evidence: starved call reverts"
+            );
+        }
+    }
+
+    function _assertNotValid(address target, bytes memory call) private view {
+        (bool ok, bytes memory ret) = target.staticcall(call);
+        if (ok) {
+            (bool valid,) = abi.decode(ret, (bool, AssuranceClass));
+            assertFalse(valid, "codeless gateway must not verify");
+        }
+    }
+
     function test_NativeValuesAdapterRebuildsClaimDigest() public {
         NativeFixture memory f = _nativeFixture();
 
