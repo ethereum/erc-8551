@@ -2,7 +2,7 @@
   "chainId": 11155111,
   "status": "not deployed yet: addresses and transactions are filled in after script/DeployFlashProveD1.s.sol is broadcast to Sepolia",
   "script": "script/DeployFlashProveD1.s.sol",
-  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after VerifiedClaimLog was pinned to one verifier and the router rejected undefined mask bits: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,819,753; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,915; VerifiedClaimLog deployment 1,555,008; record D1 through the router 266,280. In the previous rehearsal, with the unpinned VerifiedClaimLog, the record through the router used 266,620 and the same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing added 10,613 gas per transaction. Deployment and storage costs are several times higher than in the first rehearsal (router 684,500, registerRoute 73,231). That run used another Anvil version; the cause of the difference was not isolated.",
+  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after VerifiedClaimLog was pinned to one verifier and the router rejected undefined mask bits: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,819,753; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,915; VerifiedClaimLog deployment 1,555,008; record D1 through the router 266,256 (proof regenerated on 16 December 2026; the earlier proof of the same claim used 266,280). In the previous rehearsal, with the unpinned VerifiedClaimLog, the record through the router used 266,620 and the same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing added 10,613 gas per transaction. Deployment and storage costs are several times higher than in the first rehearsal (router 684,500, registerRoute 73,231). That run used another Anvil version; the cause of the difference was not isolated.",
   "claimLog": {
     "address": null,
     "contract": "VerifiedClaimLog",
@@ -89,5 +89,12 @@
       "context": "taken from evidence and must be bytes32(0): the proof does not cover it, so only content-addressed claims verify (ERC-8551 rule 4)",
       "route": "Registered in the router below for its modelCommitment; also callable directly with evidence abi.encode(bytes publicValues, bytes32 context, bytes proof)."
     }
-  ]
+  ],
+  "actionBoundRehearsal": {
+    "script": "script/DeployActionBoundD1.s.sol",
+    "what": "A second router with ZkVmWrappedVerifier (wrapped-digest program key 0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce, selector 0x4388a21c) as the route for the D1 model, and a demonstration ActionClaimLog pinned to it. A model has one route per router, so the content-only and action-bound routes for D1 need separate routers.",
+    "run": "Anvil 1.10.1 fork of Sepolia at block 12317755, 16 December 2026. deploy() gave the log 0xF16F21b9F34665Dc6f91f3cd312421881ba87DdC and context actionContext(log, 1) = 0x37f0dd488a149c396b23933c1f5c282e49c58e12c4d915a935776eb6e1dd1c05 (recomputed with cast). The wrapper then proved D1 with --extra set to that context on one H100 (prove_seconds 66.3). record(log) recorded action 1 through the router and SP1's Groth16 verifier, emitting ActionClaimVerified with claim digest 0x2ef72b394455bcf14d8dd64e73a13d8003a97c0003ba8bc49c530c525b25d923 and class WrappedValidityProof.",
+    "gasPerTransaction": "receipt gasUsed: router deployment 4,819,753; ZkVmWrappedVerifier deployment 3,319,881; registerRoute 243,914; ActionClaimLog deployment 2,433,794; record action 1 through the router 379,468 (includes the record-once storage write and the 7-field evidence).",
+    "status": "rehearsal only, not deployed to Sepolia"
+  }
 }

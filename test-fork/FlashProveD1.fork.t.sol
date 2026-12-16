@@ -11,6 +11,7 @@ import {
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
 import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "../test/utils/TestBase.sol";
+import {ActionClaimLog} from "../script/DeployActionBoundD1.s.sol";
 
 /// @dev Forge cheatcodes not declared in test/utils/TestBase.sol.
 interface IForkCheats {
@@ -68,6 +69,11 @@ contract FlashProveD1ForkTest is TestBase {
     string internal constant REQUEST_FILE = "test-fork/fixtures/sepolia-D1.req";
     string internal constant NATIVE_FILE = "test-fork/fixtures/d1-native.json";
     string internal constant WRAPPED_FILE = "test-fork/fixtures/d1-wrapped.json";
+    /// @dev Optional: the wrapped-digest proof made with `--extra actionContext(ACTION_LOG, ACTION_ID)` on chain
+    /// 11155111. ACTION_LOG is the address `DeployActionBoundD1.deploy()` gave the log on the Anvil rehearsal.
+    string internal constant ACTION_FILE = "test-fork/fixtures/d1-wrapped-action.json";
+    address internal constant ACTION_LOG = 0xF16F21b9F34665Dc6f91f3cd312421881ba87DdC;
+    bytes32 internal constant ACTION_ID = bytes32(uint256(1));
     IForkCheats internal constant CHEATS = IForkCheats(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
     bytes internal request;
@@ -75,6 +81,8 @@ contract FlashProveD1ForkTest is TestBase {
     bytes internal nativeProof;
     bytes internal wrappedProof;
     bool internal ready;
+    bytes internal actionProof;
+    bytes32 internal actionFixtureContext;
 
     function setUp() public {
         bool onFork = block.chainid == 11155111 && address(SP1_VERIFIER).code.length != 0;
@@ -89,6 +97,12 @@ contract FlashProveD1ForkTest is TestBase {
         nativePublicValues = CHEATS.parseJsonBytes(n, ".public_values");
         nativeProof = CHEATS.parseJsonBytes(n, ".proof");
         wrappedProof = CHEATS.parseJsonBytes(w, ".proof");
+        if (CHEATS.exists(ACTION_FILE)) {
+            string memory a = CHEATS.readFile(ACTION_FILE);
+            assertEq(CHEATS.parseJsonBytes32(a, ".program_vkey"), WRAPPED_VKEY, "action fixture key is the wrapped key");
+            actionProof = CHEATS.parseJsonBytes(a, ".proof");
+            actionFixtureContext = CHEATS.parseJsonBytes32(a, ".extra[0]");
+        }
         ready = true;
     }
 
@@ -373,5 +387,84 @@ contract FlashProveD1ForkTest is TestBase {
     function _no(IInferenceVerifier v, bytes32 digest, bytes memory evidence, string memory why) internal view {
         (bool ok, AssuranceClass cls) = v.verifyInference(digest, evidence);
         assertTrue(!ok && cls == AssuranceClass.Unverified, why);
+    }
+
+    /// @dev Input and output commitments of D1, computed once per test (the input hashes 1,024 tokens).
+    bytes32 internal actIn;
+    bytes32 internal actOut;
+
+    /// @dev Skips unless on a Sepolia fork with the action-bound fixture present.
+    function _requireActionFixture() internal returns (bool) {
+        bool ok = _requireSepoliaFork() && actionProof.length != 0;
+        if (!ok) CHEATS.skip(true);
+        return ok;
+    }
+
+    /// @dev Deploys a router with the wrapped D1 route and an `ActionClaimLog` on it, and places that log's code at
+    /// ACTION_LOG, the consumer address the proof was made for. Returns the router and the log at ACTION_LOG.
+    function _actionLog() internal returns (InferenceVerifierRouter r, ActionClaimLog log) {
+        actIn = _input();
+        actOut = _output();
+        r = new InferenceVerifierRouter(address(this));
+        r.registerRoute(_model(), new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR));
+        vm.etch(ACTION_LOG, address(new ActionClaimLog(r)).code);
+        log = ActionClaimLog(ACTION_LOG);
+        assertEq(log.contextOf(ACTION_ID), actionFixtureContext, "proof was made for this log's action 1");
+    }
+
+    /// @dev Router evidence for `log` and `actionId` around `proof`.
+    function _actionEvidence(address log, bytes32 actionId, bytes memory proof) internal view returns (bytes memory) {
+        bytes32 ctx = InferenceClaims.actionContext(log, actionId);
+        bytes memory sub = abi.encode(_model(), actIn, actOut, _policy(), log, actionId, proof);
+        return abi.encode(_claim(actIn, actOut, ctx), sub);
+    }
+
+    /// @notice Route 1 end to end with a real proof: the action-bound D1 proof records action 1 in its log through
+    ///         the router and SP1's Sepolia verifier, once.
+    function test_ActionBoundD1RecordsOnceThroughRouter() public {
+        if (!_requireActionFixture()) return;
+        (, ActionClaimLog log) = _actionLog();
+        bytes memory ev = _actionEvidence(ACTION_LOG, ACTION_ID, actionProof);
+        AssuranceClass cls = log.record(ACTION_ID, _model(), actIn, actOut, _policy(), ev);
+        assertEq(uint256(cls), uint256(AssuranceClass.WrappedValidityProof), "action 1 recorded");
+        assertTrue(log.recorded(ACTION_ID), "marked recorded");
+        vm.expectRevert(abi.encodeWithSelector(ActionClaimLog.ActionAlreadyRecorded.selector, ACTION_ID));
+        log.record(ACTION_ID, _model(), actIn, actOut, _policy(), ev);
+    }
+
+    /// @notice Negative controls with the real action-bound proof: it records neither as action 2, nor in another
+    ///         consumer, nor through the content-only route; and the content-only proof does not verify with an
+    ///         action context.
+    function test_ActionBoundD1NegativeControls() public {
+        if (!_requireActionFixture()) return;
+        (InferenceVerifierRouter r, ActionClaimLog log) = _actionLog();
+        bytes32 action2 = bytes32(uint256(2));
+        bytes32 d2 = log.claimDigestFor(action2, _model(), actIn, actOut, _policy());
+        vm.expectRevert(abi.encodeWithSelector(ActionClaimLog.ClaimRejected.selector, action2, d2));
+        log.record(action2, _model(), actIn, actOut, _policy(), _actionEvidence(ACTION_LOG, action2, actionProof));
+
+        ActionClaimLog other = new ActionClaimLog(r);
+        bytes32 dOther = other.claimDigestFor(ACTION_ID, _model(), actIn, actOut, _policy());
+        vm.expectRevert(abi.encodeWithSelector(ActionClaimLog.ClaimRejected.selector, ACTION_ID, dOther));
+        other.record(
+            ACTION_ID, _model(), actIn, actOut, _policy(), _actionEvidence(address(other), ACTION_ID, actionProof)
+        );
+
+        bytes32 ctx = log.contextOf(ACTION_ID);
+        bytes32 d1 = _digest(actIn, actOut, ctx);
+        InferenceVerifierRouter contentRouter = new InferenceVerifierRouter(address(this));
+        contentRouter.registerRoute(_model(), _native());
+        // The native verifier cannot decode wrapped evidence and reverts; ERC-8551 rule 1 allows a revert on failure.
+        try contentRouter.verifyInference(d1, _actionEvidence(ACTION_LOG, ACTION_ID, actionProof)) returns (
+            bool accepted, AssuranceClass
+        ) {
+            assertFalse(accepted, "action-bound proof through the content-only route");
+        } catch {}
+        (bool ok,) = _native().verifyInference(d1, abi.encode(nativePublicValues, ctx, nativeProof));
+        assertFalse(ok, "content-only proof with an action context");
+        (ok,) = r.verifyInference(
+            _digest(actIn, actOut, 0), _actionEvidence(ACTION_LOG, ACTION_ID, nativeProof)
+        );
+        assertFalse(ok, "content-only proof through the action route");
     }
 }

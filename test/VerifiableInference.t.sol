@@ -25,6 +25,7 @@ import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifie
 import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "./utils/TestBase.sol";
 import {VerifiedClaimLog} from "../script/DeployFlashProveD1.s.sol";
+import {ActionClaimLog} from "../script/DeployActionBoundD1.s.sol";
 
 /// @notice Minimal ERC-1271 smart wallet whose single EOA owner signs digests, with fault-injection modes.
 contract MockErc1271Wallet {
@@ -1663,6 +1664,65 @@ contract VerifiableInferenceTest is TestBase {
 
         vm.expectRevert(VerifiedClaimLog.ZeroVerifier.selector);
         new VerifiedClaimLog(IInferenceVerifier(address(0)));
+    }
+
+    bytes32 private constant LOG_IN = keccak256("prompt");
+    bytes32 private constant LOG_OUT = keccak256("reply");
+    bytes32 private constant JOB_1 = bytes32(uint256(1));
+
+    /// @dev Deploys an `ActionClaimLog` on the wrapped verifier and a mock proof for its job 1; returns the evidence.
+    function _actionLogWithProof() private returns (ActionClaimLog log, bytes memory ev) {
+        log = new ActionClaimLog(zkVerifier);
+        bytes32 digest = _actionDigest(LOG_IN, LOG_OUT, InferenceClaims.actionContext(address(log), JOB_1));
+        assertEq(log.claimDigestFor(JOB_1, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID), digest, "digest uses log context");
+        bytes memory seal = abi.encodePacked(PROOF_SELECTOR, bytes4(0xa110a110));
+        gateway.allow(GUEST_VKEY, abi.encode(digest), seal);
+        ev = _wrappedEvidence(LOG_IN, LOG_OUT, address(log), JOB_1, seal);
+    }
+
+    function _expectLogRejects(ActionClaimLog log, bytes32 job, bytes memory ev) private {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ActionClaimLog.ClaimRejected.selector,
+                job,
+                log.claimDigestFor(job, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID)
+            )
+        );
+        log.record(job, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID, ev);
+    }
+
+    /// @notice The action-bound demonstration log uses `actionContext(log, actionId)`, records its own action once,
+    ///         and rejects a replay of that action.
+    function test_ActionClaimLogRecordsOwnActionOnce() public {
+        (ActionClaimLog log, bytes memory ev) = _actionLogWithProof();
+        assertEq(log.contextOf(JOB_1), InferenceClaims.actionContext(address(log), JOB_1), "log context");
+        assertEq(
+            uint256(log.record(JOB_1, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID, ev)),
+            uint256(AssuranceClass.WrappedValidityProof),
+            "own action verifies"
+        );
+        assertTrue(log.recorded(JOB_1), "action marked recorded");
+        vm.expectRevert(abi.encodeWithSelector(ActionClaimLog.ActionAlreadyRecorded.selector, JOB_1));
+        log.record(JOB_1, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID, ev);
+    }
+
+    /// @notice Negative controls: a proof for job 1 of one log records neither as job 2 nor in another log.
+    function test_ActionClaimLogRejectsOtherActionOrConsumer() public {
+        (ActionClaimLog log, bytes memory ev) = _actionLogWithProof();
+        bytes32 job2 = bytes32(uint256(2));
+        (,,,,,, bytes memory seal) = abi.decode(ev, (bytes32, bytes32, bytes32, bytes32, address, bytes32, bytes));
+        _expectLogRejects(log, job2, _wrappedEvidence(LOG_IN, LOG_OUT, address(log), job2, seal));
+        _expectLogRejects(log, job2, ev);
+        _expectLogRejects(new ActionClaimLog(zkVerifier), JOB_1, ev);
+    }
+
+    /// @notice Negative controls: an `Unverified` result never records, and the verifier cannot be zero.
+    function test_ActionClaimLogRejectsUnverifiedAndZeroVerifier() public {
+        _expectLogRejects(
+            new ActionClaimLog(new AcceptAllVerifier(AssuranceClass.Unverified, uint8(1) << 2)), JOB_1, ""
+        );
+        vm.expectRevert(ActionClaimLog.ZeroVerifier.selector);
+        new ActionClaimLog(IInferenceVerifier(address(0)));
     }
 
     /// @notice A third-party gate pinned to the router settles an action through the route for its model.
