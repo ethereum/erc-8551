@@ -10,7 +10,7 @@ interface IZkVmVerifierGateway {
 
 SP1's Groth16 verifier implements this call as it is, so today the verifiers call it directly. This document describes how to add other inner provers and other zkVMs without changing any deployed contract.
 
-Status: a design, not built. Nothing beyond SP1 exists in this repository. The RISC Zero and OpenVM interfaces below come from public sources read in December 2026; confirm them against the exact release you deploy.
+Status: a design, not built. Nothing beyond SP1 exists in this repository. The verifier call shapes below are common patterns, not any one vendor's specification; confirm the exact function, failure behaviour and public-values format against the release you deploy.
 
 ## Principle: add contracts, never change deployed ones
 
@@ -27,7 +27,7 @@ Deployed verifiers, their routes and the consumers using them keep working uncha
 | --- | --- | --- |
 | A new inner prover (for example another inference prover) wrapped in SP1 | None | Verifier, route |
 | A new model or policy for an existing prover | None | Verifier, route |
-| A new zkVM (for example RISC Zero or OpenVM) | One backend adapter per zkVM verifier version | Adapter (shared by all its models), verifier per model, route |
+| An alternative proving system (another zkVM) | One backend adapter per zkVM verifier version | Adapter (shared by all its models), verifier per model, route |
 | A prover with its own on-chain verifier, no zkVM | A new `IInferenceVerifier` contract | That contract, route |
 
 ## Adding an inner prover on SP1 (no new Solidity)
@@ -56,34 +56,37 @@ The verifiers rely on `callZkVmGateway` (in `ZkVmWrappedVerifier.sol`), which tr
 
 ### Steps
 
-1. Port the guest program to the zkVM, publishing the same layout as above. Record the vendor's program identifier (RISC Zero calls it the image ID).
+1. Port the guest program to the zkVM, publishing the same layout as above. Record the program identifier the proving system's on-chain verifier expects (a program key, image ID or executable commitment).
 2. Write the adapter test first: a mock vendor verifier, plus the checklist in "Tests every adapter needs" below.
 3. Deploy the adapter once per vendor verifier version. Several verifiers (one per model) can share it.
 4. Deploy the verifiers with the adapter as their backend, then register routes or let consumers pin them, as in the SP1 steps.
 5. Add a `backend` section to the soundness descriptor: proof system and version, vendor verifier address, adapter address, trusted setup, and any pause owner.
 6. Add Sepolia fork tests against the real vendor verifier with a real proof, including negative controls.
 
-### RISC Zero
+### Common verifier shapes
 
-- Vendor call: `verify(bytes seal, bytes32 imageId, bytes32 journalDigest)`, where `journalDigest = sha256(journal)`. The Groth16 verifier reverts on an invalid seal ([Taiko's Risc0Verifier source](https://l1explorerapi.internal.taiko.xyz/address/0x00f9f60c79e38c08b785ee4f1a849900693c6630/contracts), [Stellar's RISC Zero verifier guide](https://stellar.org/blog/developers/risc-zero-verifier)).
-- Adapter: `verifyProof(imageId, publicValues, seal)` calls `verify(seal, imageId, sha256(publicValues))` on one Groth16 verifier version.
-- Selector: RISC Zero seals start with a 4-byte selector of the verifier version, so the verifiers' `proofSelector` pin applies unchanged.
-- Avoid: RISC Zero's verifier router (it picks the version from the seal's selector and its owner can add versions) and, unless declared, the owner-pausable emergency-stop wrapper.
-- Not yet measured: gas per check and proving time on our hardware.
+Alternative proving systems expose on-chain verifiers in a few recurring shapes. The adapter's job is only to map `verifyProof(programKey, publicValues, proof)` onto one of them.
 
-### OpenVM
+| Shape of the vendor verifier | Adapter mapping | Points to check |
+| --- | --- | --- |
+| Same call as SP1: program key, public values, proof | None needed; pin the vendor verifier directly | It reverts on an invalid proof |
+| Takes a hash of the public values instead of the bytes, for example `verify(proof, programId, sha256(publicValues))` | Hash the public values with the same hash function, reorder the arguments | The hash function and encoding match what the guest commits; a leading version selector in the proof is kept, so the `proofSelector` pin applies |
+| Takes an extra commitment besides the program, for example a VM or circuit configuration commitment | Pin the extra commitment as an adapter immutable; use the program commitment as the program key | Both commitments are canonical field elements (below the field modulus) before the call; the public-values length and layout the verifier expects |
+| Returns `bool` instead of reverting | Revert when it returns `false` | Guarantee 1 above |
+| Has no version selector in the proof | Define a fixed 4-byte tag, check it and strip it | Guarantee 5 above |
 
-- Vendor call: `verify(bytes publicValues, bytes proofData, bytes32 appExeCommit, bytes32 appVmCommit)` on the generated Halo2 verifier ([openvm-solidity-sdk](https://github.qingwei-s.workers.dev/openvm-org/openvm-solidity-sdk)).
-- Adapter: pins `appVmCommit` as an immutable and uses `appExeCommit` as the program key: `verifyProof(appExeCommit, publicValues, proofData)` calls `verify(publicValues, proofData, appExeCommit, appVmCommit)`.
-- Use version 1.7.0 or later (or the fixed 2.x releases). Two advisories published on 30 October 2026 affect earlier versions: missing range checks on the two commitments ([CVE-2026-62335](https://osv.dev/vulnerability/CVE-2026-62335)) and a proof-check bypass in `verify` ([CVE-2026-62334](https://www.tenable.com/cve/CVE-2026-62334)). As a second line of defence, the adapter also checks that both commitments are below the BN254 scalar field modulus.
-- Confirm before building: whether `verify` reverts or returns `false` on failure; the public-values length and layout it expects; whether proofs carry a version selector (if not, use an adapter-defined tag as in guarantee 5).
+For any vendor:
+
+- Pin one verifier version directly. Avoid the vendor's version router (it picks the version from bytes in the proof, and its owner can add versions) and, unless declared in the soundness descriptor, any owner-pausable wrapper.
+- Read the vendor's security advisories before choosing a version. Input-validation bugs in on-chain verifiers (for example missing range checks on commitments) have been reported for production verifiers; use a fixed release and repeat the checks in the adapter where they are cheap.
+- Measure gas per check and proving time on your own hardware before relying on them.
 
 ## Model commitments, routes and zkVMs
 
 A router holds one route per `modelCommitment`. Two cases follow:
 
 - **A new inner prover** has its own `systemId`, so its model commitment differs from every existing one and its route never collides with an existing route.
-- **The same inner prover wrapped by two zkVMs** (for example FlashProve through SP1 and through RISC Zero) gives the same model commitment, because the commitment names the inner prover, not the outer zkVM. One router can then hold only one of them. Use a second router, or include the outer zkVM's program identifier in `innerVerifierCommitment` for the new deployment.
+- **The same inner prover wrapped by two zkVMs** (for example FlashProve through SP1 and through an alternative proving system) gives the same model commitment, because the commitment names the inner prover, not the outer zkVM. One router can then hold only one of them. Use a second router, or include the outer zkVM's program identifier in `innerVerifierCommitment` for the new deployment.
 
 The same rule separates content-only and action-bound routes for one model: they need separate routers ([`script/DeployActionBoundD1.s.sol`](../script/DeployActionBoundD1.s.sol) deploys its own).
 

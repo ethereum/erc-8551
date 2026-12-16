@@ -120,7 +120,7 @@ An accepted `InferenceClaim` is an execution integrity binding, not an AI safety
 | [`test/`](test/) | Offline Foundry unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) suites |
 | [`docs/assets/viag-architecture.svg`](docs/assets/viag-architecture.svg) | Architecture diagram of claim hashing, verifier interfaces, and action gating |
 | [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | ERC-8551 MUST and SHOULD traceability matrix to tests |
-| [`docs/EXTENDING_PROOF_SYSTEMS.md`](docs/EXTENDING_PROOF_SYSTEMS.md) | How to add inner provers and other zkVMs (RISC Zero, OpenVM) through backend adapters, without changing deployed contracts |
+| [`docs/EXTENDING_PROOF_SYSTEMS.md`](docs/EXTENDING_PROOF_SYSTEMS.md) | How to add inner provers and alternative proving systems through backend adapters, without changing deployed contracts |
 | [`docs/CONTEXT_BINDING.md`](docs/CONTEXT_BINDING.md) | Mermaid diagrams of how the zkVM verifiers bind `context`, and why a copied proof fails for another job |
 | [`docs/SOUNDNESS_DESCRIPTOR.md`](docs/SOUNDNESS_DESCRIPTOR.md) | Soundness descriptor format published with each verifier deployment (`IInferenceVerifier` rule 5) |
 | [`scripts/check_hygiene.py`](scripts/check_hygiene.py) | Deterministic check for dashes, smart quotes, banned phrases, and relative links |
