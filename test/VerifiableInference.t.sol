@@ -24,6 +24,7 @@ import {ReferenceWithdrawalGate} from "../src/reference/ReferenceWithdrawalGate.
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
 import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "./utils/TestBase.sol";
+import {VerifiedClaimLog} from "../script/DeployFlashProveD1.s.sol";
 
 /// @notice Minimal ERC-1271 smart wallet whose single EOA owner signs digests, with fault-injection modes.
 contract MockErc1271Wallet {
@@ -1570,13 +1571,15 @@ contract VerifiableInferenceTest is TestBase {
         vm.expectRevert(InferenceVerifierRouter.ZeroModel.selector);
         r.registerRoute(bytes32(0), good);
 
-        address[6] memory bad = [
+        address[8] memory bad = [
             address(0),
             address(0xBEEF), // no code
             address(gateway), // no supportsInterface
             address(new NotAVerifier()),
             address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 0)),
-            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 1 | (uint8(1) << 2)))
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 1 | (uint8(1) << 2))),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, (uint8(1) << 2) | (uint8(1) << 6))),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 7)) // no such classes
         ];
         for (uint256 i = 0; i < bad.length; ++i) {
             vm.prank(ROUTER_OWNER);
@@ -1625,6 +1628,41 @@ contract VerifiableInferenceTest is TestBase {
             }
         }
         assertGe(starved, 1, "the sub-verifier's InsufficientProofGas reaches the caller");
+    }
+
+    /// @notice The router's `supportedAssuranceClasses()` is the union over all routes, so a consumer's mask check
+    ///         against it can pass for a model whose own route never returns an allowed class. Consumers must check
+    ///         `routeOf(model).assuranceMask`; this test pins down the gap that check closes.
+    function test_RouterUnionMaskIsNotAPerModelCheck() public {
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 5));
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2));
+        uint8 allowed = uint8(1) << uint8(AssuranceClass.WrappedValidityProof);
+
+        assertTrue(r.supportedAssuranceClasses() & allowed != 0, "union mask passes the consumer's check");
+        (, uint8 routeMask,) = r.routeOf(MODEL_ID);
+        assertEq(uint256(routeMask & allowed), 0, "the model's own route can never return an allowed class");
+
+        InferenceClaim memory c = InferenceClaim(MODEL_ID, keccak256("in"), keccak256("out"), POLICY_ID, 0);
+        (bool ok, AssuranceClass cls) = r.verifyInference(InferenceClaims.hashClaim(c), abi.encode(c, ""));
+        assertTrue(ok && (uint8(1) << uint8(cls)) & allowed == 0, "verified, but with a class the consumer refuses");
+    }
+
+    /// @notice The demonstration log is pinned to one verifier and never records an `Unverified` result.
+    function test_VerifiedClaimLogRejectsUnverifiedAndIsPinned() public {
+        bytes32 digest = keccak256("claim");
+        AcceptAllVerifier fake = new AcceptAllVerifier(AssuranceClass.Unverified, uint8(1) << 2);
+        VerifiedClaimLog fakeLog = new VerifiedClaimLog(fake);
+        vm.expectRevert(abi.encodeWithSelector(VerifiedClaimLog.ClaimRejected.selector, address(fake), digest));
+        fakeLog.record(digest, "");
+
+        AcceptAllVerifier real = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
+        VerifiedClaimLog log = new VerifiedClaimLog(real);
+        assertEq(address(log.verifier()), address(real), "verifier pinned at deployment");
+        assertEq(uint256(log.record(digest, "")), uint256(AssuranceClass.WrappedValidityProof), "real result recorded");
+
+        vm.expectRevert(VerifiedClaimLog.ZeroVerifier.selector);
+        new VerifiedClaimLog(IInferenceVerifier(address(0)));
     }
 
     /// @notice A third-party gate pinned to the router settles an action through the route for its model.

@@ -2,11 +2,11 @@
   "chainId": 11155111,
   "status": "not deployed yet: addresses and transactions are filled in after script/DeployFlashProveD1.s.sol is broadcast to Sepolia",
   "script": "script/DeployFlashProveD1.s.sol",
-  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after the proofSelector pin, the encode-then-check gateway call and the native verifier's context == 0 rule: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,709,946; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,771; VerifiedClaimLog deployment 1,261,065; record D1 through the router 266,620. The same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing adds 10,613 gas per transaction (266,620 - 256,007). Deployment and storage costs are several times higher than in the earlier rehearsal (router 684,500, registerRoute 73,231). The earlier run used another Anvil version; the cause of the difference was not isolated.",
+  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after VerifiedClaimLog was pinned to one verifier and the router rejected undefined mask bits: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,819,753; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,915; VerifiedClaimLog deployment 1,555,008; record D1 through the router 266,280. In the previous rehearsal, with the unpinned VerifiedClaimLog, the record through the router used 266,620 and the same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing added 10,613 gas per transaction. Deployment and storage costs are several times higher than in the first rehearsal (router 684,500, registerRoute 73,231). That run used another Anvil version; the cause of the difference was not isolated.",
   "claimLog": {
     "address": null,
     "contract": "VerifiedClaimLog",
-    "note": "demonstration consumer, gates nothing"
+    "note": "demonstration consumer, gates nothing; pinned to the router at deployment, and rejects false or Unverified results. Anyone can call record, so readers should check the emitted verifier"
   },
   "router": {
     "address": null,
@@ -23,7 +23,7 @@
       "make a revoked route verify again",
       "make a claim about one model verify through another model's route"
     ],
-    "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model.",
+    "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay.",
     "supportedAssuranceClasses": "Union of every registered route's mask; it does not shrink when a route is revoked.",
     "routes": [
       {

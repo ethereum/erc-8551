@@ -17,13 +17,22 @@ import {IERC165, AssuranceClass, InferenceClaim, InferenceClaims, IInferenceVeri
 ///      3. `revokeRoute` leaves a tombstone that fails closed. The owner can stop a routed model's claims from
 ///         verifying (a liveness risk) but can never make a claim about an already routed model pass.
 ///      4. A sub-verifier must have code, claim `IInferenceVerifier` through ERC-165, and declare a nonzero mask
-///         without bit 0. The mask is recorded, and a result outside it fails.
+///         without bit 0 and without bits for classes that do not exist. The mask is recorded, and a result outside
+///         it fails.
 ///
 ///      What the code cannot enforce: that a sub-verifier is not an upgradeable proxy or otherwise mutable. That is
 ///      an owner duty, and consumers should read a model's route before pinning the model. The owner also decides
 ///      how a model with no route yet will be verified. The sub-verifier call is not wrapped in `try`, so a revert
 ///      below the router (for example `InsufficientProofGas`) reaches the caller instead of becoming "invalid".
 ///      `supportedAssuranceClasses()` is the union of every registered route's mask and does not shrink on revoke.
+///
+///      Consumer duties (not enforceable here):
+///      - Check the pinned model's own route, `routeOf(model)`: it must be live and its `assuranceMask` must share a
+///        class with the consumer's allowed mask. The union can pass a consumer's mask check for a model whose route
+///        never returns an allowed class, which leaves every action to the consumer's fallback path.
+///      - Treat the router owner as an admin beside the consumer's own config timelock. The owner can register a
+///        route for a model that has none yet, or revoke one, at any time, without the consumer's delay. Pin only
+///        models that already have a live route, and use a multisig owner for any deployment beyond a demo.
 contract InferenceVerifierRouter is IInferenceVerifier {
     struct Route {
         IInferenceVerifier verifier;
@@ -135,6 +144,8 @@ contract InferenceVerifierRouter is IInferenceVerifier {
         } catch {
             revert InvalidRouteVerifier(address(verifier));
         }
-        if (mask == 0 || (mask & uint8(1)) != 0) revert InvalidRouteVerifier(address(verifier));
+        if (mask == 0 || (mask & uint8(1)) != 0 || (mask >> (uint8(type(AssuranceClass).max) + 1)) != 0) {
+            revert InvalidRouteVerifier(address(verifier));
+        }
     }
 }

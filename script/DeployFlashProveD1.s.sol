@@ -15,27 +15,35 @@ interface IScriptCheats {
 }
 
 /// @title VerifiedClaimLog
-/// @notice Demonstration consumer: records a claim only if a verifier accepts it in this transaction. It gates
-///         nothing; it exists so that a successful `verifyInference` call leaves a transaction and an event on-chain.
+/// @notice Demonstration consumer: records a claim only if its pinned verifier accepts it in this transaction. It
+///         gates nothing; it exists so that a successful `verifyInference` call leaves a transaction and an event
+///         on-chain. Anyone can call `record`, so readers should check that `verifier` is the one they trust.
 contract VerifiedClaimLog {
+    /// @notice The only verifier this log asks, fixed at deployment.
+    IInferenceVerifier public immutable verifier;
+
     /// @notice Emitted when `verifier` accepted `claimDigest` with `assurance`.
     event ClaimVerified(address indexed verifier, bytes32 indexed claimDigest, AssuranceClass assurance);
 
-    /// @notice The verifier rejected the claim.
+    /// @notice The verifier rejected the claim, or reported `Unverified`.
     error ClaimRejected(address verifier, bytes32 claimDigest);
+    /// @notice The verifier address is zero.
+    error ZeroVerifier();
 
-    /// @notice Calls `verifier.verifyInference` and emits `ClaimVerified` if it returns true.
-    /// @param verifier ERC-8551 verifier to ask.
+    /// @param verifier_ ERC-8551 verifier this log asks.
+    constructor(IInferenceVerifier verifier_) {
+        if (address(verifier_) == address(0)) revert ZeroVerifier();
+        verifier = verifier_;
+    }
+
+    /// @notice Calls `verifier.verifyInference` and emits `ClaimVerified` if it returns true with a real class.
     /// @param claimDigest ERC-8551 claim digest.
     /// @param evidence Evidence in the verifier's format.
     /// @return assurance Assurance class the verifier reported.
-    function record(IInferenceVerifier verifier, bytes32 claimDigest, bytes calldata evidence)
-        external
-        returns (AssuranceClass assurance)
-    {
+    function record(bytes32 claimDigest, bytes calldata evidence) external returns (AssuranceClass assurance) {
         bool valid;
         (valid, assurance) = verifier.verifyInference(claimDigest, evidence);
-        if (!valid) revert ClaimRejected(address(verifier), claimDigest);
+        if (!valid || assurance == AssuranceClass.Unverified) revert ClaimRejected(address(verifier), claimDigest);
         emit ClaimVerified(address(verifier), claimDigest, assurance);
     }
 }
@@ -87,8 +95,8 @@ contract DeployFlashProveD1 {
         NativeValuesZkVmVerifier nv =
             new NativeValuesZkVmVerifier(SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, MODEL, POLICY, MODEL, POLICY);
         r.registerRoute(MODEL, nv);
-        VerifiedClaimLog claimLog = new VerifiedClaimLog();
-        claimLog.record(r, digest, abi.encode(claim, abi.encode(publicValues, bytes32(0), nativeProof)));
+        VerifiedClaimLog claimLog = new VerifiedClaimLog(r);
+        claimLog.record(digest, abi.encode(claim, abi.encode(publicValues, bytes32(0), nativeProof)));
         VM.stopBroadcast();
         return (address(r), address(nv), address(claimLog));
     }
