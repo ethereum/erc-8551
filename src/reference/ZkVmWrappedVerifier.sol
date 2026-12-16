@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 pragma solidity ^0.8.20;
 
-import {IERC165, AssuranceClass, IInferenceVerifier} from "../VerifiableInference.sol";
+import {IERC165, AssuranceClass, IInferenceVerifier, InferenceClaim, InferenceClaims} from "../VerifiableInference.sol";
 
 /// @title IZkVmVerifierGateway
 /// @notice Minimal external zkVM Groth16 or Plonk gateway interface (reverts on invalid proof).
@@ -38,9 +38,18 @@ function callZkVmGateway(IZkVmVerifierGateway gateway, bytes memory data) view r
 }
 
 /// @title ZkVmWrappedVerifier
-/// @notice Adapter wrapping a succinct zkVM proof of an offchain inference verifier execution.
-/// @dev Forwards at most `ZKVM_PROOF_GAS_LIMIT` gas to the gateway, so a malformed proof costs the caller a bounded
-///      amount, and reverts with `InsufficientProofGas` when a failed call may have been starved of gas.
+/// @notice Adapter wrapping a succinct zkVM proof of an offchain inference verifier execution, for claims bound to one
+///         action.
+/// @dev The guest commits `abi.encode(claimDigest)` with a context it hashed in. `evidence = abi.encode(bytes32
+///      modelCommitment, bytes32 inputCommitment, bytes32 outputCommitment, bytes32 policyCommitment, address consumer,
+///      bytes32 actionId, bytes proofBytes)`. The adapter rebuilds the digest with `context = actionContext(consumer,
+///      actionId)`, which uses `block.chainid`, and fails unless it equals `claimDigest`. A claim with a zero context, a
+///      context from another chain, or any context not built by `actionContext` therefore never verifies, and a proof
+///      for one action, consumer or chain cannot verify another. The fields in `evidence` only add checks: each must
+///      agree with the caller's `claimDigest`, which the proof fixes. For content-addressed claims (`context == 0`),
+///      use `NativeValuesZkVmVerifier`. Forwards at most `ZKVM_PROOF_GAS_LIMIT` gas to the gateway, so a malformed
+///      proof costs the caller a bounded amount, and reverts with `InsufficientProofGas` when a failed call may have
+///      been starved of gas.
 contract ZkVmWrappedVerifier is IInferenceVerifier {
     /// @notice Underlying zkVM verification gateway contract.
     IZkVmVerifierGateway public immutable gateway;
@@ -78,11 +87,33 @@ contract ZkVmWrappedVerifier is IInferenceVerifier {
         override
         returns (bool valid, AssuranceClass assurance)
     {
-        if (evidence.length < 4 || bytes4(evidence[:4]) != proofSelector) {
+        // Seven head words (four claim fields, consumer, action ID, proof offset) plus the proof length word.
+        if (evidence.length < 256) return (false, AssuranceClass.Unverified);
+        (
+            bytes32 modelCommitment,
+            bytes32 inputCommitment,
+            bytes32 outputCommitment,
+            bytes32 policyCommitment,
+            address consumer,
+            bytes32 actionId,
+            bytes memory proofBytes
+        ) = abi.decode(evidence, (bytes32, bytes32, bytes32, bytes32, address, bytes32, bytes));
+
+        bytes32 rebuilt = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: modelCommitment,
+                inputCommitment: inputCommitment,
+                outputCommitment: outputCommitment,
+                policyCommitment: policyCommitment,
+                context: InferenceClaims.actionContext(consumer, actionId)
+            })
+        );
+        if (rebuilt != claimDigest) return (false, AssuranceClass.Unverified);
+        if (proofBytes.length < 4 || bytes4(proofBytes) != proofSelector) {
             return (false, AssuranceClass.Unverified);
         }
         bytes memory data =
-            abi.encodeCall(IZkVmVerifierGateway.verifyProof, (guestProgramVKey, abi.encode(claimDigest), evidence));
+            abi.encodeCall(IZkVmVerifierGateway.verifyProof, (guestProgramVKey, abi.encode(claimDigest), proofBytes));
         return callZkVmGateway(gateway, data)
             ? (true, AssuranceClass.WrappedValidityProof)
             : (false, AssuranceClass.Unverified);

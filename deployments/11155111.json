@@ -2,7 +2,7 @@
   "chainId": 11155111,
   "status": "not deployed yet: addresses and transactions are filled in after script/DeployFlashProveD1.s.sol is broadcast to Sepolia",
   "script": "script/DeployFlashProveD1.s.sol",
-  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after the proofSelector pin and the encode-then-check gateway call: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,709,946; NativeValuesZkVmVerifier deployment 3,929,556; registerRoute 243,771; VerifiedClaimLog deployment 1,261,065; record D1 through the router 266,648. The same record sent straight to NativeValuesZkVmVerifier used 256,035, so routing adds 10,613 gas per transaction (266,648 - 256,035). Deployment and storage costs are several times higher than in the earlier rehearsal (router 684,500, registerRoute 73,231). The earlier run used another Anvil version; the cause of the difference was not isolated.",
+  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after the proofSelector pin, the encode-then-check gateway call and the native verifier's context == 0 rule: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,709,946; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,771; VerifiedClaimLog deployment 1,261,065; record D1 through the router 266,620. The same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing adds 10,613 gas per transaction (266,620 - 256,007). Deployment and storage costs are several times higher than in the earlier rehearsal (router 684,500, registerRoute 73,231). The earlier run used another Anvil version; the cause of the difference was not isolated.",
   "claimLog": {
     "address": null,
     "contract": "VerifiedClaimLog",
@@ -86,7 +86,7 @@
       },
       "inputEncoding": "keccak256(abi.encodePacked(uint32 T, uint32 r, uint32 e, tokens[0..r], tokens[e+1..T-1])), tokens as uint32 big-endian",
       "outputEncoding": "keccak256(abi.encodePacked(tokens[r+1..e])) as uint32 big-endian: the checked reply including its end token, so it binds the reply length",
-      "context": "taken from evidence (caller-bound, ERC-8551 rule 4)",
+      "context": "taken from evidence and must be bytes32(0): the proof does not cover it, so only content-addressed claims verify (ERC-8551 rule 4)",
       "route": "Registered in the router below for its modelCommitment; also callable directly with evidence abi.encode(bytes publicValues, bytes32 context, bytes proof)."
     }
   ]

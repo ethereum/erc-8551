@@ -438,7 +438,7 @@ contract VerifiableInferenceTest is TestBase {
         gateway.allow(GUEST_VKEY, abi.encode(digest1), seal1);
 
         uint256 balBefore = user.balance;
-        gate.settleAction(id1, cleanOut, seal1);
+        gate.settleAction(id1, cleanOut, _zkEv(gate, id1, cleanOut, seal1));
         assertEq(user.balance, balBefore + 2 ether, "clean fast payout");
 
         (ActionStatus st1,,,) = gate.getActionState(id1);
@@ -452,7 +452,7 @@ contract VerifiableInferenceTest is TestBase {
         gateway.allow(GUEST_VKEY, abi.encode(digest2), seal2);
 
         uint64 tSettle = uint64(vm.getBlockTimestamp());
-        gate.settleAction(id2, suspOut, seal2);
+        gate.settleAction(id2, suspOut, _zkEv(gate, id2, suspOut, seal2));
         assertEq(user.balance, balBefore + 2 ether, "suspicious must not release immediately");
 
         vm.expectRevert(
@@ -493,37 +493,44 @@ contract VerifiableInferenceTest is TestBase {
         // V6: Verdict substitution
         bytes32 digest1Susp = gate.claimDigestOf(id1, suspOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest1Susp), hex"4388a21c55667788");
+        bytes memory ev = _zkEv(gate, id1, cleanOut, hex"4388a21c55667788");
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest1Clean)
         );
-        gate.settleAction(id1, cleanOut, hex"4388a21c55667788");
+        gate.settleAction(id1, cleanOut, ev);
 
         // V7: Same-contract cross-action replay
         bytes32 digest2Clean = gate.claimDigestOf(id2, cleanOut);
+        ev = _zkEv(gate, id2, cleanOut, seal);
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest2Clean)
         );
-        gate.settleAction(id2, cleanOut, seal);
+        gate.settleAction(id2, cleanOut, ev);
 
         // V8a: Cross-chain replay
         vm.chainId(10);
         bytes32 forkedDigest = gate.claimDigestOf(id1, cleanOut);
         assertTrue(forkedDigest != digest1Clean, "chainId changes claimDigest");
+        ev = _zkEv(gate, id1, cleanOut, seal);
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, forkedDigest)
         );
-        gate.settleAction(id1, cleanOut, seal);
+        gate.settleAction(id1, cleanOut, ev);
         vm.chainId(1);
 
         // Settle id1 legitimately, then attempt V9 malleable proof byte replay
-        gate.settleAction(id1, cleanOut, seal);
-        bytes memory mutatedMalleableSeal = hex"4388a21c11223344ff";
-        (bool stillValid,) = zkVerifier.verifyInference(digest1Clean, mutatedMalleableSeal);
+        gate.settleAction(id1, cleanOut, _zkEv(gate, id1, cleanOut, seal));
+        _assertMalleableReplayBlocked(id1, digest1Clean);
+    }
+
+    function _assertMalleableReplayBlocked(bytes32 id1, bytes32 digest1Clean) private {
+        bytes memory mutated = _zkEv(gate, id1, hex"01", hex"4388a21c11223344ff");
+        (bool stillValid,) = zkVerifier.verifyInference(digest1Clean, mutated);
         assertTrue(stillValid, "underlying mock seal is malleable");
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.ActionNotPending.selector, id1, ActionStatus.SettledByProof)
         );
-        gate.settleAction(id1, cleanOut, mutatedMalleableSeal);
+        gate.settleAction(id1, hex"01", mutated);
     }
 
     function test_CrossContractReplayBlocked() public {
@@ -547,8 +554,9 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 idB1 = gateB.queueWithdrawal(user, 1 ether);
         bytes32 digestB1 = gateB.claimDigestOf(idB1, cleanOut);
         assertTrue(digestB1 != digest1Clean, "consumer address changes claimDigest");
+        bytes memory ev = _zkEv(gateB, idB1, cleanOut, seal);
         vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digestB1));
-        gateB.settleAction(idB1, cleanOut, seal);
+        gateB.settleAction(idB1, cleanOut, ev);
     }
 
     function test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork() public {
@@ -754,7 +762,7 @@ contract VerifiableInferenceTest is TestBase {
         gate.settleAction(inFlightId, hex"01", abi.encodePacked(r, s, v));
 
         gateway.allow(GUEST_VKEY, abi.encode(digestInFlight), hex"4388a21cabcd1234");
-        gate.settleAction(inFlightId, hex"01", hex"4388a21cabcd1234");
+        gate.settleAction(inFlightId, hex"01", _zkEv(gate, inFlightId, hex"01", hex"4388a21cabcd1234"));
     }
 
     function test_AsyncOptimisticDisputeAnd416ByteMerkleBatch() public {
@@ -825,8 +833,9 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 digest = gate.claimDigestOf(id, cleanOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest), seal);
 
-        attacker.arm(id, cleanOut, seal);
-        gate.settleAction(id, cleanOut, seal);
+        bytes memory evidence = _zkEv(gate, id, cleanOut, seal);
+        attacker.arm(id, cleanOut, evidence);
+        gate.settleAction(id, cleanOut, evidence);
         assertFalse(attacker.reenterSucceeded(), "reentrancy blocked");
         assertEq(address(attacker).balance, 5 ether, "single payout only");
     }
@@ -872,7 +881,7 @@ contract VerifiableInferenceTest is TestBase {
 
         bytes32 bobDigest = smallGate.claimDigestOf(bobId, hex"01");
         gateway.allow(GUEST_VKEY, abi.encode(bobDigest), hex"4388a21cb0b00001");
-        smallGate.settleAction(bobId, hex"01", hex"4388a21cb0b00001");
+        smallGate.settleAction(bobId, hex"01", _zkEv(smallGate, bobId, hex"01", hex"4388a21cb0b00001"));
         assertEq(smallGate.reservedBalance(), 4 ether, "reserved after Bob payout");
 
         uint64 tNow = uint64(vm.getBlockTimestamp());
@@ -1007,18 +1016,22 @@ contract VerifiableInferenceTest is TestBase {
     function test_ZkVmAdaptersEnforcePinnedProofSelector() public {
         bytes4 sel = 0x4388a21c;
         ZkVmWrappedVerifier wrapped = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, sel);
-        bytes32 digest = keccak256("claim");
+        bytes32 inp = keccak256("prompt");
+        bytes32 out = keccak256("reply");
+        bytes32 job = bytes32(uint256(1));
+        bytes32 digest = _actionDigest(inp, out, InferenceClaims.actionContext(address(this), job));
         // The mock gateway keys seals by their first 4 bytes, so each seal here is exactly one selector long.
         bytes memory good = abi.encodePacked(sel);
         bytes memory otherRoute = abi.encodePacked(bytes4(0x11223344));
         gateway.allow(GUEST_VKEY, abi.encode(digest), good);
         gateway.allow(GUEST_VKEY, abi.encode(digest), otherRoute);
         gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a2");
-        (bool ok, AssuranceClass cls) = wrapped.verifyInference(digest, good);
+        (bool ok, AssuranceClass cls) =
+            wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, good));
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "pinned route verifies");
-        (ok, cls) = wrapped.verifyInference(digest, otherRoute);
+        (ok, cls) = wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, otherRoute));
         assertTrue(!ok && cls == AssuranceClass.Unverified, "other route must fail");
-        (ok, cls) = wrapped.verifyInference(digest, hex"4388a2");
+        (ok, cls) = wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, hex"4388a2"));
         assertTrue(!ok && cls == AssuranceClass.Unverified, "proof shorter than a selector must fail");
 
         NativeFixture memory f = _nativeFixture();
@@ -1054,7 +1067,7 @@ contract VerifiableInferenceTest is TestBase {
         );
         f.inputC = keccak256("prompt-token-ids");
         f.outputC = keccak256("reply-token-ids-with-eos");
-        f.ctx = InferenceClaims.actionContext(address(this), bytes32(uint256(7)));
+        f.ctx = bytes32(0);
         f.publicValues = abi.encode(f.nativeModel, f.nativePolicy, f.inputC, f.outputC);
         f.seal = hex"4388a21c5ea15ea1";
         gateway.allow(GUEST_VKEY, f.publicValues, f.seal);
@@ -1093,10 +1106,11 @@ contract VerifiableInferenceTest is TestBase {
                 context: bytes32(0)
             })
         );
-        bytes[2] memory evidence = [bytes(hex"4388a21c5ea15ea1"), abi.encode(pv, bytes32(0), hex"4388a21c5ea15ea1")];
+        bytes32[2] memory digests = [_probeDigest(), digest];
+        bytes[2] memory evidence = [_probeEv(hex"4388a21c5ea15ea1"), abi.encode(pv, bytes32(0), hex"4388a21c5ea15ea1")];
         for (uint256 i = 0; i < 2; i++) {
             uint256 before = gasleft();
-            (bool ok, AssuranceClass cls) = vs[i].verifyInference{gas: 20_000_000}(digest, evidence[i]);
+            (bool ok, AssuranceClass cls) = vs[i].verifyInference{gas: 20_000_000}(digests[i], evidence[i]);
             uint256 used = before - gasleft();
             assertTrue(!ok && cls == AssuranceClass.Unverified, "burning gateway rejects");
             assertLe(used, ZKVM_PROOF_GAS_LIMIT + 60_000, "gas used is bounded by the cap");
@@ -1107,21 +1121,21 @@ contract VerifiableInferenceTest is TestBase {
     function test_ZkVmProofGasStarvationReverts() public {
         GasHungryGateway hungry = new GasHungryGateway();
         ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
-        (bool ok, AssuranceClass cls) = v.verifyInference{gas: 5_000_000}(bytes32(uint256(1)), hex"4388a21c5ea15ea1");
+        bytes32 pd = _probeDigest();
+        bytes memory pe = _probeEv(hex"4388a21c5ea15ea1");
+        (bool ok, AssuranceClass cls) = v.verifyInference{gas: 5_000_000}(pd, pe);
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies");
         // A valid proof needs only the gas it uses, not the whole cap, so ordinary gas estimation works.
-        (ok, cls) = v.verifyInference{gas: 300_000}(bytes32(uint256(1)), hex"4388a21c5ea15ea1");
+        (ok, cls) = v.verifyInference{gas: 300_000}(pd, pe);
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "modest gas verifies");
         vm.expectRevert(InsufficientProofGas.selector);
-        v.verifyInference{gas: 150_000}(bytes32(uint256(1)), hex"4388a21c5ea15ea1");
+        v.verifyInference{gas: 150_000}(pd, pe);
 
         // A nested gateway returns each frame's 1/64 reserve on failure, so a starved valid proof can leave the
         // adapter more than 1/63 of the cap. Sweep caller gas below and around the inner cost: never a false "invalid".
         ZkVmWrappedVerifier nested = new ZkVmWrappedVerifier(new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR);
         for (uint256 g = 600_000; g <= 1_200_000; g += 25_000) {
-            try nested.verifyInference{gas: g}(bytes32(uint256(1)), hex"4388a21c5ea15ea1") returns (
-                bool okN, AssuranceClass clsN
-            ) {
+            try nested.verifyInference{gas: g}(pd, pe) returns (bool okN, AssuranceClass clsN) {
                 assertTrue(okN && clsN == AssuranceClass.WrappedValidityProof, "nested: valid or revert, never invalid");
             } catch (bytes memory reason) {
                 assertEq(bytes4(reason), InsufficientProofGas.selector, "nested: starved call reverts");
@@ -1154,10 +1168,17 @@ contract VerifiableInferenceTest is TestBase {
     function test_ZkVmProofGasStarvationWithLargeEvidence() public {
         GasHungryGateway hungry = new GasHungryGateway();
         ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
-        bytes memory padded = _selectorPadded(700_000);
-        for (uint256 g = 1_000_000; g <= 1_500_000; g += 20_000) {
-            _assertValidOrStarved(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), padded)), g);
+        // The adapter decodes the 300 KB proof and re-encodes it for the gateway before reading `gasleft()`. The sweep
+        // must see both outcomes, so it reaches the gateway call rather than starving earlier every time.
+        bytes memory wrappedCall =
+            abi.encodeCall(v.verifyInference, (_probeDigest(), _probeEv(_selectorPadded(300_000))));
+        uint256 valid;
+        uint256 starved;
+        for (uint256 g = 1_000_000; g <= 2_000_000; g += 25_000) {
+            if (_assertValidOrStarved(address(v), wrappedCall, g)) ++valid;
+            else ++starved;
         }
+        assertTrue(valid > 0 && starved > 0, "large evidence: sweep reaches the gateway and the starvation path");
 
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
@@ -1193,7 +1214,9 @@ contract VerifiableInferenceTest is TestBase {
     function test_ZkVmCodelessGatewayNeverVerifies() public {
         IZkVmVerifierGateway none = IZkVmVerifierGateway(address(0xC0DE1E55));
         ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(none, GUEST_VKEY, PROOF_SELECTOR);
-        _assertNotValid(address(v), abi.encodeCall(v.verifyInference, (bytes32(uint256(1)), hex"4388a21c5ea15ea1")));
+        _assertNotValid(
+            address(v), abi.encodeCall(v.verifyInference, (_probeDigest(), _probeEv(hex"4388a21c5ea15ea1")))
+        );
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
         NativeValuesZkVmVerifier nv =
@@ -1212,8 +1235,9 @@ contract VerifiableInferenceTest is TestBase {
         _assertNotValid(address(nv), abi.encodeCall(nv.verifyInference, (digest, ev)));
     }
 
-    function _assertValidOrStarved(address target, bytes memory call, uint256 g) private view {
-        (bool ok, bytes memory ret) = target.staticcall{gas: g}(call);
+    function _assertValidOrStarved(address target, bytes memory call, uint256 g) private view returns (bool ok) {
+        bytes memory ret;
+        (ok, ret) = target.staticcall{gas: g}(call);
         if (ok) {
             (bool valid, AssuranceClass cls) = abi.decode(ret, (bool, AssuranceClass));
             assertTrue(valid && cls == AssuranceClass.WrappedValidityProof, "large evidence: valid or revert");
@@ -1282,6 +1306,121 @@ contract VerifiableInferenceTest is TestBase {
         gateway.allow(GUEST_VKEY, otherOut, hex"4388a21c0bad0bad");
         (bool okRelabel,) = f.nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, hex"4388a21c0bad0bad"));
         assertFalse(okRelabel, "proof for other public values must fail");
+    }
+
+    /// @notice D-lite: the wrapped verifier rebuilds `context = actionContext(consumer, actionId)` from evidence, so a
+    ///         proof for one action, consumer or chain never verifies another, and a zero context never verifies.
+    function test_WrappedVerifierRequiresActionContext() public {
+        bytes32 inp = keccak256("prompt");
+        bytes32 out = keccak256("reply");
+        address consumerA = address(0xA0);
+        bytes32 job1 = bytes32(uint256(1));
+        bytes32 digestA1 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job1));
+        bytes memory seal = hex"4388a21c7e570001";
+        gateway.allow(GUEST_VKEY, abi.encode(digestA1), seal);
+
+        (bool ok, AssuranceClass cls) =
+            zkVerifier.verifyInference(digestA1, _wrappedEvidence(inp, out, consumerA, job1, seal));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "action-bound proof verifies");
+
+        // Same proof, another job at the same consumer: the attacker supplies matching evidence for job 2.
+        bytes32 job2 = bytes32(uint256(2));
+        bytes32 digestA2 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job2));
+        _wrappedNo(digestA2, _wrappedEvidence(inp, out, consumerA, job2, seal), "proof replayed for another job");
+        // Same proof, another consumer.
+        address consumerB = address(0xB0);
+        bytes32 digestB1 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerB, job1));
+        _wrappedNo(digestB1, _wrappedEvidence(inp, out, consumerB, job1, seal), "proof replayed at another consumer");
+        // Evidence that disagrees with the consumer's digest.
+        _wrappedNo(digestA1, _wrappedEvidence(inp, out, consumerB, job1, seal), "wrong consumer in evidence");
+        _wrappedNo(digestA1, _wrappedEvidence(inp, out, consumerA, job2, seal), "wrong action ID in evidence");
+        _wrappedNo(digestA1, _wrappedEvidence(keccak256("x"), out, consumerA, job1, seal), "wrong input");
+        _wrappedNo(digestA1, _wrappedEvidence(inp, keccak256("x"), consumerA, job1, seal), "wrong output");
+    }
+
+    /// @notice D-lite: a zero context, a context from another chain, or a bare proof never verifies.
+    function test_WrappedVerifierRejectsZeroOrForeignContext() public {
+        bytes32 inp = keccak256("prompt");
+        bytes32 out = keccak256("reply");
+        address consumerA = address(0xA0);
+        bytes32 job1 = bytes32(uint256(1));
+        bytes memory seal = hex"4388a21c7e570001";
+
+        // A proof of a zero-context claim never verifies, whatever evidence comes with it.
+        bytes32 digestZero = _actionDigest(inp, out, bytes32(0));
+        gateway.allow(GUEST_VKEY, abi.encode(digestZero), seal);
+        _wrappedNo(digestZero, _wrappedEvidence(inp, out, consumerA, job1, seal), "zero context must fail");
+
+        // A context built on another chain fails here, even with a valid proof of it.
+        vm.chainId(10);
+        bytes32 digestOtherChain = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job1));
+        vm.chainId(1);
+        gateway.allow(GUEST_VKEY, abi.encode(digestOtherChain), seal);
+        _wrappedNo(digestOtherChain, _wrappedEvidence(inp, out, consumerA, job1, seal), "other chain must fail");
+
+        // Evidence too short to hold the fields fails instead of verifying a bare proof.
+        bytes32 digestA1 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job1));
+        gateway.allow(GUEST_VKEY, abi.encode(digestA1), seal);
+        _wrappedNo(digestA1, seal, "bare proof without action fields must fail");
+    }
+
+    /// @notice D-lite: the native-values verifier takes `context` from evidence, so it accepts only `context == 0`.
+    function test_NativeValuesVerifierRejectsNonZeroContext() public {
+        NativeFixture memory f = _nativeFixture();
+        bytes32 ctx = InferenceClaims.actionContext(address(this), bytes32(uint256(7)));
+        InferenceClaim memory claim = _nativeClaim(f);
+        claim.context = ctx;
+        (bool ok, AssuranceClass cls) =
+            f.nv.verifyInference(InferenceClaims.hashClaim(claim), abi.encode(f.publicValues, ctx, f.seal));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "unproven non-zero context must fail");
+    }
+
+    function _actionDigest(bytes32 inp, bytes32 out, bytes32 context) private pure returns (bytes32) {
+        return InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: inp,
+                outputCommitment: out,
+                policyCommitment: POLICY_ID,
+                context: context
+            })
+        );
+    }
+
+    function _wrappedEvidence(bytes32 inp, bytes32 out, address consumer, bytes32 actionId, bytes memory seal)
+        private
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(MODEL_ID, inp, out, POLICY_ID, consumer, actionId, seal);
+    }
+
+    /// @notice Builds `ZkVmWrappedVerifier` evidence for a gate action from the gate's own config and action state.
+    function _zkEv(ReferenceWithdrawalGate g, bytes32 id, bytes memory out, bytes memory seal)
+        private
+        view
+        returns (bytes memory)
+    {
+        (, uint32 epoch, bytes32 inp,) = g.getActionState(id);
+        (, bytes32 model, bytes32 policy,,) = g.configs(epoch);
+        return abi.encode(model, inp, keccak256(out), policy, address(g), id, seal);
+    }
+
+    /// @dev Digest and `ZkVmWrappedVerifier` evidence for a fixed action (this contract, action 1) that passes the
+    ///      adapter's own checks, so gas and gateway tests reach the gateway call.
+    function _probeDigest() private view returns (bytes32) {
+        return _actionDigest(
+            keccak256("in"), keccak256("out"), InferenceClaims.actionContext(address(this), bytes32(uint256(1)))
+        );
+    }
+
+    function _probeEv(bytes memory seal) private view returns (bytes memory) {
+        return _wrappedEvidence(keccak256("in"), keccak256("out"), address(this), bytes32(uint256(1)), seal);
+    }
+
+    function _wrappedNo(bytes32 digest, bytes memory evidence, string memory reason) private view {
+        (bool ok, AssuranceClass cls) = zkVerifier.verifyInference(digest, evidence);
+        assertTrue(!ok && cls == AssuranceClass.Unverified, reason);
     }
 
     /// @notice A zero proof selector would let the prover or a gateway owner choose the verifier version, so both
@@ -1524,7 +1663,8 @@ contract VerifiableInferenceTest is TestBase {
 
         gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a21c5ea15ea1");
         uint256 before = user.balance;
-        g.settleAction(id, out, abi.encode(claim, hex"4388a21c5ea15ea1"));
+        bytes memory sub = _zkEv(g, id, out, hex"4388a21c5ea15ea1");
+        g.settleAction(id, out, abi.encode(claim, sub));
         assertEq(user.balance, before + 2 ether, "routed proof releases the withdrawal");
     }
 
@@ -1553,7 +1693,7 @@ contract VerifiableInferenceTest is TestBase {
 
         bytes32 digest = gate.claimDigestOf(id, hex"01");
         gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a21cdeadbeef");
-        gate.settleAction(id, hex"01", hex"4388a21cdeadbeef");
+        gate.settleAction(id, hex"01", _zkEv(gate, id, hex"01", hex"4388a21cdeadbeef"));
         (ActionStatus st,,,) = gate.getActionState(id);
         assertEq(uint256(st), uint256(ActionStatus.SettledByProof), "settlement at deadline is inclusive");
     }

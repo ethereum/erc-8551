@@ -180,14 +180,10 @@ contract FlashProveD1ForkTest is TestBase {
         NativeValuesZkVmVerifier v = _native();
         bytes32 inp = _input();
         bytes32 out = _output();
-        // Rule 4: context is bound by the caller, so one proof serves the zero context and any other.
-        bytes32[2] memory contexts = [bytes32(0), SOME_CONTEXT];
-        for (uint256 i = 0; i < 2; i++) {
-            (bool ok, AssuranceClass cls) = v.verifyInference(
-                _digest(inp, out, contexts[i]), abi.encode(nativePublicValues, contexts[i], nativeProof)
-            );
-            assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies");
-        }
+        // The proof does not cover context, so only the content-addressed claim (context 0) verifies.
+        (bool ok, AssuranceClass cls) =
+            v.verifyInference(_digest(inp, out, 0), abi.encode(nativePublicValues, bytes32(0), nativeProof));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies");
     }
 
     function test_NativeValuesVerifierNegativeControls() public {
@@ -200,6 +196,12 @@ contract FlashProveD1ForkTest is TestBase {
         _no(v, _digest(inp, flagOut, 0), ev, "FLAG output");
         _no(v, _digest(keccak256("other input"), out, 0), ev, "other input");
         _no(v, _digest(inp, out, SOME_CONTEXT), ev, "context differs from evidence");
+        _no(
+            v,
+            _digest(inp, out, SOME_CONTEXT),
+            abi.encode(nativePublicValues, SOME_CONTEXT, nativeProof),
+            "non-zero context the proof does not cover"
+        );
         // Public values claiming FLAG, with a digest that matches them: only the proof can catch this.
         bytes memory flagValues = abi.encode(_model(), _policy(), inp, flagOut);
         _no(v, _digest(inp, flagOut, 0), abi.encode(flagValues, bytes32(0), nativeProof), "FLAG values");
@@ -228,26 +230,35 @@ contract FlashProveD1ForkTest is TestBase {
         _no(wrongPolicy, _digest(inp, out, 0), ev, "other pinned policy");
     }
 
-    function test_WrappedVerifierAcceptsD1() public {
-        if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
-        (bool ok, AssuranceClass cls) = v.verifyInference(_digest(_input(), _output(), 0), wrappedProof);
-        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "D1 verifies");
-    }
-
-    function test_WrappedVerifierNegativeControls() public {
+    /// @notice The wrapped D1 proof was made with context 0, so under the action-bound wrapped verifier it verifies
+    /// for no action: the adapter rebuilds context as actionContext(consumer, actionId), which is never 0. A real
+    /// action-bound proof needs a new wrap with `--extra actionContext(consumer, actionId)`.
+    function test_WrappedVerifierRejectsZeroContextD1() public {
         if (!_requireSepoliaFork()) return;
         ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
         bytes32 inp = _input();
         bytes32 out = _output();
-        _no(v, _digest(inp, keccak256(abi.encodePacked(FLAG, END)), 0), wrappedProof, "FLAG output");
-        _no(v, _digest(keccak256("other input"), out, 0), wrappedProof, "other input");
-        // The proof fixes context = 0 at proving time.
-        _no(v, _digest(inp, out, SOME_CONTEXT), wrappedProof, "other context");
-        _no(v, _digest(inp, out, 0), _flipped(wrappedProof), "flipped proof byte");
-        _no(v, _digest(inp, out, 0), nativeProof, "proof of the other variant");
-        ZkVmWrappedVerifier wrongKey = new ZkVmWrappedVerifier(SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR);
-        _no(wrongKey, _digest(inp, out, 0), wrappedProof, "wrong program key");
+        bytes32 actionId = keccak256("job 1");
+        bytes memory ev = _wrappedEv(inp, out, address(this), actionId, wrappedProof);
+        // The digest the proof fixes (context 0) does not match the rebuilt action digest.
+        _no(v, _digest(inp, out, 0), ev, "zero-context digest");
+        // The action digest the adapter rebuilds is not the digest the proof fixes.
+        _no(v, _digest(inp, out, InferenceClaims.actionContext(address(this), actionId)), ev, "action digest");
+        // A bare proof is not ABI-encoded evidence, so decoding reverts (ERC-8551 rule 1 allows a revert on failure).
+        (bool callOk, bytes memory ret) =
+            address(v).staticcall(abi.encodeCall(v.verifyInference, (_digest(inp, out, 0), wrappedProof)));
+        if (callOk) {
+            (bool valid,) = abi.decode(ret, (bool, AssuranceClass));
+            assertFalse(valid, "bare proof");
+        }
+    }
+
+    function _wrappedEv(bytes32 inp, bytes32 out, address consumer, bytes32 actionId, bytes memory proof)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(_model(), inp, out, _policy(), consumer, actionId, proof);
     }
 
     event log_named_uint(string key, uint256 val);
@@ -256,9 +267,10 @@ contract FlashProveD1ForkTest is TestBase {
     /// the caller forwards. Before the cap, it consumed 93,900,292 of 100,000,000 forwarded gas.
     function test_FlippedProofGasIsCapped() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
+        NativeValuesZkVmVerifier v = _native();
         bytes32 d = _digest(_input(), _output(), 0);
-        bytes memory bad = _flipped(wrappedProof);
+        bytes memory bad = abi.encode(nativePublicValues, bytes32(0), _flipped(nativeProof));
+        bytes memory good = abi.encode(nativePublicValues, bytes32(0), nativeProof);
         uint256[3] memory caps = [uint256(3_000_000), 10_000_000, 100_000_000];
         for (uint256 i = 0; i < caps.length; i++) {
             uint256 before = gasleft();
@@ -269,7 +281,7 @@ contract FlashProveD1ForkTest is TestBase {
             assertLe(used, ZKVM_PROOF_GAS_LIMIT + 60_000, "bounded by the cap");
         }
         uint256 b2 = gasleft();
-        (bool ok2,) = v.verifyInference{gas: 3_000_000}(d, wrappedProof);
+        (bool ok2,) = v.verifyInference{gas: 3_000_000}(d, good);
         emit log_named_uint("valid proof, gas used", b2 - gasleft());
         assertTrue(ok2, "valid proof still verifies under the cap");
     }
@@ -278,11 +290,12 @@ contract FlashProveD1ForkTest is TestBase {
     /// never reported invalid. Logs the lowest swept gas at which it verifies.
     function test_ValidProofUnderLowGasIsNeverReportedInvalid() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
+        NativeValuesZkVmVerifier v = _native();
         bytes32 d = _digest(_input(), _output(), 0);
+        bytes memory good = abi.encode(nativePublicValues, bytes32(0), nativeProof);
         uint256 lowest;
         for (uint256 g = 60_000; g <= 1_100_000; g += 20_000) {
-            try v.verifyInference{gas: g}(d, wrappedProof) returns (bool ok, AssuranceClass cls) {
+            try v.verifyInference{gas: g}(d, good) returns (bool ok, AssuranceClass cls) {
                 assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "valid or revert, never invalid");
                 if (lowest == 0) lowest = g;
             } catch (bytes memory reason) {
@@ -338,11 +351,12 @@ contract FlashProveD1ForkTest is TestBase {
     }
 
     function _routerNegatives(InferenceVerifierRouter r, bytes32 inp, bytes32 out, bytes memory sub) internal {
-        (bool ok,) = r.verifyInference(
+        _no(
+            r,
             _digest(inp, out, SOME_CONTEXT),
-            abi.encode(_claim(inp, out, SOME_CONTEXT), abi.encode(nativePublicValues, SOME_CONTEXT, nativeProof))
+            abi.encode(_claim(inp, out, SOME_CONTEXT), abi.encode(nativePublicValues, SOME_CONTEXT, nativeProof)),
+            "unproven non-zero context through the router"
         );
-        assertTrue(ok, "caller-bound context verifies through the router");
         bytes32 d = _digest(inp, out, 0);
         InferenceClaim memory other = _claim(inp, out, 0);
         other.modelCommitment = keccak256("other model");
