@@ -55,5 +55,6 @@ forge build --use 0.8.20 && forge build --use 0.8.28               # verify comp
 | `deployments/` | Soundness descriptors and addresses per chain ID |
 | `docs/assets/` | Architecture SVG diagram |
 | `docs/COMPLIANCE.md` | ERC-8551 MUST and SHOULD traceability matrix; update it whenever a rule or test changes |
+| `docs/EXTENDING_PROOF_SYSTEMS.md` | How to add inner provers and zkVMs through backend adapters without changing deployed contracts |
 | `docs/SOUNDNESS_DESCRIPTOR.md` | Soundness descriptor format for verifier deployments |
 | `scripts/check_hygiene.py` | Stdlib check for dashes, smart quotes, banned phrases, and relative links |
