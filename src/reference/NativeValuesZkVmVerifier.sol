@@ -13,8 +13,9 @@ import {IZkVmVerifierGateway} from "./ZkVmWrappedVerifier.sol";
 ///      canonical output bytes (binding its length). Guests with another layout override `_claimFieldsFromPublicValues`.
 ///      `modelCommitment` and `policyCommitment` are pinned at deployment and never read from `evidence`; the
 ///      recommended form is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment,
-///      pinnedFilesHash))`. `context` comes from `evidence` because the caller's `claimDigest` binds it. The gateway
-///      hashes `publicValues` into its own public input, so `claimDigest` never enters a scalar field unchecked.
+///      pinnedFilesHash))`. `context` comes from `evidence`, which the proof does not cover, so the adapter accepts only
+///      `context == 0` (content-addressed claims). Action-bound claims must bind the action inside `inputCommitment`
+///      or use `ZkVmWrappedVerifier`. The gateway hashes `publicValues` into its own public input, so `claimDigest` never enters a scalar field unchecked.
 contract NativeValuesZkVmVerifier is IInferenceVerifier {
     /// @notice Underlying zkVM verification gateway contract.
     IZkVmVerifierGateway public immutable gateway;
@@ -74,6 +75,8 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
     {
         (bytes memory publicValues, bytes32 context, bytes memory proofBytes) =
             abi.decode(evidence, (bytes, bytes32, bytes));
+        // The proof does not cover `context`, so a non-zero one would look action-bound without being bound.
+        if (context != bytes32(0)) return (false, AssuranceClass.Unverified);
 
         (bool pinned, bytes32 inputCommitment, bytes32 outputCommitment) = _claimFieldsFromPublicValues(publicValues);
         if (!pinned) return (false, AssuranceClass.Unverified);

@@ -259,15 +259,25 @@ contract WithdrawalGateHandler is TestBase {
         if (verifierAddr == address(zkVerifier)) {
             bytes4 baseSeal = bytes4(keccak256(abi.encode("valid-seal", id, output)));
             gateway.allow(GUEST_VKEY, abi.encode(digest), abi.encodePacked(PROOF_SELECTOR, baseSeal));
-            if (malleableSuffix == 0) {
-                return abi.encodePacked(PROOF_SELECTOR, baseSeal);
-            }
-            return abi.encodePacked(PROOF_SELECTOR, baseSeal, malleableSuffix);
+            return _zkEvidence(
+                id,
+                output,
+                malleableSuffix == 0
+                    ? abi.encodePacked(PROOF_SELECTOR, baseSeal)
+                    : abi.encodePacked(PROOF_SELECTOR, baseSeal, malleableSuffix)
+            );
         }
 
         bytes32 typed = keccak256(abi.encodePacked("\x19\x01", signerVerifier.domainSeparator(), digest));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_PK, typed);
         return abi.encodePacked(r, s, v);
+    }
+
+    /// @notice `ZkVmWrappedVerifier` evidence: the four claim fields, the gate as consumer, the action ID, the proof.
+    function _zkEvidence(bytes32 id, bytes memory output, bytes memory seal) private view returns (bytes memory) {
+        (, uint32 epoch, bytes32 inputCommitment,) = gate.getActionState(id);
+        (, bytes32 model, bytes32 policy,,) = gate.configs(epoch);
+        return abi.encode(model, inputCommitment, keccak256(output), policy, address(gate), id, seal);
     }
 }
 

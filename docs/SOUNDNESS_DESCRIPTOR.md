@@ -20,6 +20,7 @@ Each deployment of a reference verifier records one JSON object per verifier add
 | `modelCommitment` | object | The pinned value and the preimage fields (`systemId`, `innerVerifierCommitment`, `nativeModelCommitment`, `pinnedFilesHash`) with the list of pinned files |
 | `policyCommitment` | object | The pinned value and every parameter it covers |
 | `outputEncoding` | string | How `outputCommitment` binds the output length or terminating token |
+| `contextScope` | string | `content` (the verifier accepts only `context == 0`, as `NativeValuesZkVmVerifier` does) or `action` (the proof binds `context = actionContext(consumer, actionId)`, as `ZkVmWrappedVerifier` does) |
 
 ## Example (illustrative, not a deployment)
 
@@ -40,6 +41,7 @@ Each deployment of a reference verifier records one JSON object per verifier add
     "pinnedFiles": ["<every file the inner verifier reads>"]
   },
   "policyCommitment": { "value": "0x...", "covers": ["<every parameter the inner verifier checks>"] },
-  "outputEncoding": "keccak256 over the full canonical reply token bytes"
+  "outputEncoding": "keccak256 over the full canonical reply token bytes",
+  "contextScope": "content"
 }
 ```

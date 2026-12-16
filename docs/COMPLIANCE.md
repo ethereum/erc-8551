@@ -9,8 +9,8 @@ Test names refer to [test/VerifiableInference.t.sol](../test/VerifiableInference
 | Rule | Level | Evidence |
 | --- | --- | --- |
 | `claimDigest` equals EIP-712 `hashStruct` with the stated typehash values | MUST | `test_InterfaceIdsAndCanonicalVectors` (typehashes and vector `0x17a7...6852`) |
-| Single-use claims use a non-zero `context` binding `chainId`, `consumer`, `actionId` | MUST | `testFuzz_ActionContextDomainSeparation`, `test_CrossContractReplayBlocked` |
-| Reusable claims set `context = bytes32(0)` | MUST | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` |
+| Single-use claims use a non-zero `context` binding `chainId`, `consumer`, `actionId` | MUST | `testFuzz_ActionContextDomainSeparation`, `test_CrossContractReplayBlocked`. `ZkVmWrappedVerifier` rebuilds `context = actionContext(consumer, actionId)` from evidence, so a zero context, a context from another chain, or a proof for another action or consumer never verifies: `test_WrappedVerifierRequiresActionContext`, `test_WrappedVerifierRejectsZeroOrForeignContext` |
+| Reusable claims set `context = bytes32(0)` | MUST | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork`. `NativeValuesZkVmVerifier` takes `context` from evidence, which its proof does not cover, so it accepts only `context == 0`: `test_NativeValuesVerifierRejectsNonZeroContext` |
 | Stateful gates require non-zero `context` or enforce `(input, output)` uniqueness | MUST | `ReferenceWithdrawalGate.claimDigestOf` always uses `actionContext`; `test_CrossContractReplayBlocked` |
 | Commitments are computed in the proven computation or by the verifier, never copied from the prover | MUST | `test_NativeValuesAdapterClaimFieldMismatches`, `test_NativeValuesAdapterNativeValueTampering`, `test_ZeroInCircuitKeccakHalo2TensorClassifierEndToEnd` |
 | `modelCommitment` covers every file the inner verifier reads | MUST | Deployment-time property. `NativeValuesZkVmVerifier` pins it at construction and never reads it from `evidence`; coverage is recorded in the [soundness descriptor](SOUNDNESS_DESCRIPTOR.md) |
@@ -30,7 +30,7 @@ Test names refer to [test/VerifiableInference.t.sol](../test/VerifiableInference
 | 3. EIP-2 low-`s` bound for secp256k1 | MUST | `test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork` (high-`s` fails) |
 | 3. ERC-1271 contract signers | SHOULD | `test_Erc1271ContractSignerAttestation`; EOA and contract signers are registered separately, so code at an EOA (an EIP-7702 delegation) cannot sign for it: `test_DelegatedEoaCannotAttestThroughErc1271` |
 | 4. Native public values: verify, recompute, check pins, rebuild, compare | MUST if used | `test_NativeValuesAdapterRebuildsClaimDigest`, `test_NativeValuesAdapterClaimFieldMismatches`, `test_NativeValuesAdapterNativeValueTampering` |
-| 4. Never accept a claim or digest from `evidence` without recomputation | MUST | Same as above; `ZkVmWrappedVerifier` binds `abi.encode(claimDigest)` as the only public value |
+| 4. Never accept a claim or digest from `evidence` without recomputation | MUST | Same as above; `ZkVmWrappedVerifier` binds `abi.encode(claimDigest)` as the only public value and rebuilds `claimDigest` from the claim fields, consumer and action ID in `evidence` before checking the proof: `test_WrappedVerifierRequiresActionContext` |
 | 5. Publish a soundness descriptor with the deployment | SHOULD | [SOUNDNESS_DESCRIPTOR.md](SOUNDNESS_DESCRIPTOR.md); no deployments exist yet. The descriptor's verifier version is enforced by the pinned `proofSelector`, which the constructors require to be non-zero: `test_ZkVmAdaptersEnforcePinnedProofSelector`, `test_ZkVmAdaptersRejectZeroProofSelector` |
 
 ## `IAsyncInferenceVerifier` (`0x5f497785`)

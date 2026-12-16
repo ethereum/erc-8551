@@ -63,7 +63,7 @@ Expected output from `make check` (format check, build, unit + negative-control 
 
 ```text
 Compiler run successful!
-Ran 2 test suites: 27 tests passed, 0 failed, 0 skipped (27 total tests)
+Ran 2 test suites: 30 tests passed, 0 failed, 0 skipped (30 total tests)
 python3 scripts/check_hygiene.py
 Hygiene check passed across 29 file(s).
 ```
@@ -116,7 +116,7 @@ An accepted `InferenceClaim` is an execution integrity binding, not an AI safety
 | Path | Contents |
 | --- | --- |
 | [`src/VerifiableInference.sol`](src/VerifiableInference.sol) | Normative Solidity `^0.8.20` enums, `InferenceClaim`, `InferenceClaims` library, and ERC-165 interfaces |
-| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier`, `NativeValuesZkVmVerifier` (rule 4 native public values), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
+| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier` (action-bound claims: the proof binds `actionContext`), `NativeValuesZkVmVerifier` (rule 4 native public values, content-addressed claims with `context == 0`), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
 | [`test/`](test/) | Offline Foundry unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) suites |
 | [`docs/assets/viag-architecture.svg`](docs/assets/viag-architecture.svg) | Architecture diagram of claim hashing, verifier interfaces, and action gating |
 | [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | ERC-8551 MUST and SHOULD traceability matrix to tests |
