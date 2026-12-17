@@ -4,11 +4,11 @@ Instructions for coding agents and contributors working in this repository. Huma
 
 ## What this is
 
-VIAG (Verifiable Inference and Action Gating) is a Draft Ethereum Request for Comments (`ERC`) specification, standalone Solidity `^0.8.20` interface library, and reference contract suite for verifying offchain machine learning inference claims on Ethereum and gating contract state transitions on verified outcomes. It standardises cryptographic binding, assurance disclosure, and state-machine liveness invariants; it is not an audited production vault or an ML accuracy benchmark.
+VIAG (Verifiable Inference and Action Gating) is ERC-8551, a Draft Ethereum Request for Comments (`ERC`) specification, standalone Solidity `^0.8.20` interface library, and reference contract suite for verifying offchain machine learning inference claims on Ethereum and gating contract state transitions on verified outcomes. It standardises cryptographic binding, assurance disclosure, and state-machine liveness invariants; it is not an audited production vault or an ML accuracy benchmark.
 
 ## Read before you write code
 
-1. [Draft ERC PR (ethereum/ERCs#2340)](https://github.com/ethereum/ERCs/pull/2340) and [Ethereum Magicians thread](https://ethereum-magicians.org/t/erc-tbd-verifiable-inference-and-action-gating/30687): normative specification, wire ABI signatures, rationale, and security considerations.
+1. [ERC-8551 draft PR (ethereum/ERCs#2340)](https://github.com/ethereum/ERCs/pull/2340) and [Ethereum Magicians thread](https://ethereum-magicians.org/t/erc-8551-verifiable-inference-and-action-gating/30687): normative specification, wire ABI signatures, rationale, and security considerations.
 2. [src/VerifiableInference.sol](src/VerifiableInference.sol): canonical enums, `InferenceClaim`, `InferenceClaims` library, and ERC-165 interfaces (`IInferenceVerifier`, `IAsyncInferenceVerifier`, `IInferenceActionGate`).
 
 The upstream ERC specification wins over `src/VerifiableInference.sol`; `src/VerifiableInference.sol` wins over `src/reference/` and `README.md`. When changing an interface or rule, update the Solidity code, the unit/invariant tests, and the gas snapshot in the same change.
@@ -48,7 +48,9 @@ forge build --use 0.8.20 && forge build --use 0.8.28               # verify comp
 | Path | Role |
 | --- | --- |
 | `src/VerifiableInference.sol` | Standalone normative types, `InferenceClaims` library, and ERC-165 interfaces |
-| `src/reference/` | Modular reference verifiers (`ZkVmWrappedVerifier`, `Eip712SignerVerifier`, `AsyncSettlementVerifier`) and `ReferenceWithdrawalGate` |
+| `src/reference/` | Modular reference verifiers (`ZkVmWrappedVerifier`, `NativeValuesZkVmVerifier`, `Eip712SignerVerifier`, `AsyncSettlementVerifier`) and `ReferenceWithdrawalGate` |
 | `test/` | Offline unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) Foundry suites |
 | `docs/assets/` | Architecture SVG diagram |
+| `docs/COMPLIANCE.md` | ERC-8551 MUST and SHOULD traceability matrix; update it whenever a rule or test changes |
+| `docs/SOUNDNESS_DESCRIPTOR.md` | Soundness descriptor format for verifier deployments |
 | `scripts/check_hygiene.py` | Stdlib check for dashes, smart quotes, banned phrases, and relative links |

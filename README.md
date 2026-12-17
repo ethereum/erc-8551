@@ -1,13 +1,13 @@
 <div align="center">
 
-<h1>VIAG: Verifiable Inference and Action Gating</h1>
+<h1>VIAG: Verifiable Inference and Action Gating (ERC-8551)</h1>
 
-<p><strong>Draft Ethereum specification and Solidity reference suite for verifying offchain ML inference claims and gating contract actions.</strong><br>
+<p><strong>ERC-8551 (Draft) specification and Solidity reference suite for verifying offchain ML inference claims and gating contract actions.</strong><br>
 Model-agnostic EIP-712 claim binding, explicit verification assurance classes, synchronous and asynchronous settlement, and liveness-safe action gates.</p>
 
 <a href="https://github.com/AbdelStark/viag-erc/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/AbdelStark/viag-erc/ci.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=white"></a>
-<a href="https://github.com/ethereum/ERCs/pull/2340"><img alt="Draft ERC PR" src="https://img.shields.io/badge/status-Draft%20ERC%20PR%20%232340-1B3BFF?style=for-the-badge"></a>
-<a href="https://ethereum-magicians.org/t/erc-tbd-verifiable-inference-and-action-gating/30687"><img alt="Ethereum Magicians discussion" src="https://img.shields.io/badge/discussion-Ethereum%20Magicians-6F42C1?style=for-the-badge"></a>
+<a href="https://github.com/ethereum/ERCs/pull/2340"><img alt="ERC-8551 Draft" src="https://img.shields.io/badge/ERC--8551-Draft%20(PR%20%232340)-1B3BFF?style=for-the-badge"></a>
+<a href="https://ethereum-magicians.org/t/erc-8551-verifiable-inference-and-action-gating/30687"><img alt="Ethereum Magicians discussion" src="https://img.shields.io/badge/discussion-Ethereum%20Magicians-6F42C1?style=for-the-badge"></a>
 <a href="LICENSE.md"><img alt="CC0-1.0 licence" src="https://img.shields.io/badge/licence-CC0--1.0-0B0B0B?style=for-the-badge"></a>
 <br>
 <a href="src/VerifiableInference.sol"><img alt="Solidity 0.8.20 to 0.8.28" src="https://img.shields.io/badge/solidity-0.8.20%20to%200.8.28-363636?style=for-the-badge&logo=solidity&logoColor=white"></a>
@@ -19,8 +19,8 @@ Model-agnostic EIP-712 claim binding, explicit verification assurance classes, s
 <a href="#how-it-works"><b>How it works</b></a> ·
 <a href="#proof-size-and-gas-bounds"><b>Proof-size and gas bounds</b></a> ·
 <a href="#limits"><b>Limits</b></a> ·
-<a href="https://github.com/ethereum/ERCs/pull/2340"><b>Draft ERC (PR #2340)</b></a> ·
-<a href="https://ethereum-magicians.org/t/erc-tbd-verifiable-inference-and-action-gating/30687"><b>Ethereum Magicians</b></a>
+<a href="https://github.com/ethereum/ERCs/pull/2340"><b>ERC-8551 draft (PR #2340)</b></a> ·
+<a href="https://ethereum-magicians.org/t/erc-8551-verifiable-inference-and-action-gating/30687"><b>Ethereum Magicians</b></a>
 </p>
 
 <img src="docs/assets/viag-architecture.svg" alt="VIAG architecture diagram showing InferenceClaim hashing into an EIP-712 claimDigest, verification via IInferenceVerifier or IAsyncInferenceVerifier returning AssuranceClass, and state transitions in IInferenceActionGate." width="100%">
@@ -31,9 +31,9 @@ Smart contracts increasingly act on offchain machine learning classifiers, risk 
 
 VIAG defines a minimal, proving-system-agnostic verification boundary extracted from the [Sekisho](https://github.com/Lucid-Computing/sekisho) prototype. One consumer contract works unchanged across direct SNARK circuits, recursive zkVM wrappers, multi-transaction batch aggregators, optimistic fraud-proof assertions, hardware enclaves, and institutional signers, while keeping every trust assumption explicit in contract logic.
 
-- Draft ERC specification: [ethereum/ERCs#2340](https://github.com/ethereum/ERCs/pull/2340)
-- Discussion thread: [Ethereum Magicians](https://ethereum-magicians.org/t/erc-tbd-verifiable-inference-and-action-gating/30687)
-- Status: Draft ERC and un-audited Solidity reference contracts (`v0.1.0`)
+- ERC-8551 draft specification: [ethereum/ERCs#2340](https://github.com/ethereum/ERCs/pull/2340)
+- Discussion thread: [Ethereum Magicians](https://ethereum-magicians.org/t/erc-8551-verifiable-inference-and-action-gating/30687)
+- Status: Draft ERC-8551 and un-audited Solidity reference contracts (`v0.1.0`)
 
 > [!IMPORTANT]
 > **Scope and non-claims.** Verifying an `InferenceClaim` establishes only that a committed model produced a committed output on a committed input under a committed numerical policy. It does not establish model recall, feature completeness, or resistance to adaptive offline search over public weights, and the reference contracts in [`src/reference/`](src/reference/) have not been independently audited; see [Limits](#limits).
@@ -63,19 +63,21 @@ Expected output from `make check` (format check, build, unit + negative-control 
 
 ```text
 Compiler run successful!
-Ran 2 test suites: 17 tests passed, 0 failed, 0 skipped (17 total tests)
+Ran 2 test suites: 30 tests passed, 0 failed, 0 skipped (30 total tests)
 python3 scripts/check_hygiene.py
-Hygiene check passed across 26 file(s).
+Hygiene check passed across 29 file(s).
 ```
 
 ## How it works
 
-Full normative rules live in the [Draft ERC (ethereum/ERCs#2340)](https://github.com/ethereum/ERCs/pull/2340) and [`src/VerifiableInference.sol`](src/VerifiableInference.sol). VIAG separates verifiable inference into four composable layers:
+Full normative rules live in [ERC-8551 (ethereum/ERCs#2340)](https://github.com/ethereum/ERCs/pull/2340) and [`src/VerifiableInference.sol`](src/VerifiableInference.sol). VIAG separates verifiable inference into four composable layers:
 
 1. Canonical `InferenceClaim` and EIP-712 `claimDigest`. A consumer contract constructs `(modelCommitment, inputCommitment, outputCommitment, policyCommitment, context)` from its own state and hashes it with `INFERENCE_CLAIM_TYPEHASH`. Splitting `inputCommitment` from `outputCommitment` supports both feed-forward tensor classifiers and causal token-sequence language models. Including `policyCommitment` pins quantization scales, lookup bit-widths, or greedy exact-match decoding rules so non-associative IEEE 754 floating-point reductions cannot flip outputs across hardware targets. `context` supports single-use action replay protection (`actionContext(consumer, actionId)`) and stateless content-addressed reuse (`bytes32(0)`). Because `claimDigest` equals EIP-712 `hashStruct(claim)`, hardware wallets, ERC-1271 multisigs, and TEE enclaves sign all five named commitments directly.
 2. Machine-readable `AssuranceClass` taxonomy. `IInferenceVerifier.verifyInference(claimDigest, evidence)` executes via `STATICCALL` and returns `(bool valid, AssuranceClass assurance)` across `Unverified (0)`, `ValidityProof (1)`, `WrappedValidityProof (2)`, `Optimistic (3)`, `TeeAttested (4)`, and `SignerAttested (5)`. Distinguishing `ValidityProof` from `WrappedValidityProof` exposes the expanded trusted computing base of replaying a native C++ or Rust verifier inside a RISC-V zkVM wrapped in BN254 Groth16. Distinguishing `TeeAttested` and `SignerAttested` prevents an attestation from passing a gate configured for cryptographic validity proofs. Consumers enforce acceptable classes with a `uint8` bitmask check that always clears bit `0` (`Unverified`).
 3. Synchronous `STATICCALL` core paired with `IAsyncInferenceVerifier`. Succinct SNARKs and signatures verify in one transaction through `IInferenceVerifier` (`0x3479cc03`). Multi-megabyte sumcheck/GKR proofs, EIP-4844 blob-backed fraud-proof assertions, and SHARP/STWO-style Merkle batch aggregators stage settlement across transactions on `IAsyncInferenceVerifier` (`0x5f497785`) and expose finalised claims through the exact same `verifyInference` call (`SLOAD` on empty `evidence` or `416`-byte ABI-encoded Merkle witnesses for `1,024`-claim batches).
 4. Proof-gated action safety (`IInferenceActionGate`). Offchain GPU provers take seconds to hours and can stall or censor specific transactions. `IInferenceActionGate` (`0x3aa454ab`) and [`ReferenceWithdrawalGate.sol`](src/reference/ReferenceWithdrawalGate.sol) enforce five stateful invariants (`S1` to `S5`): snapshot canonical inputs and reserve vault liabilities (`reservedBalance`) at queue time; accept permissionless proof settlement keyed on `actionId` or `claimDigest` (never malleable proof bytes) before `deadline`; provide a permissionless `triggerFallback` transition after `deadline` preserving at least `minReviewPeriod`; and enforce `configDelay > 0` with per-action `configEpoch` isolation so governance updates cannot swap models or verifiers mid-flight.
+
+Provers whose guest commits its own public values (prompt and reply hashes, a native model hash) rather than `claimDigest` use [`NativeValuesZkVmVerifier`](src/reference/NativeValuesZkVmVerifier.sol), which follows ERC-8551 `IInferenceVerifier` rule 4: it verifies the proof against the native values, checks the native model and policy against pinned values, rebuilds `claimDigest`, and fails unless it equals the caller's digest. [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) maps every MUST and SHOULD of the draft to a test.
 
 ## Proof-size and gas bounds
 
@@ -114,9 +116,12 @@ An accepted `InferenceClaim` is an execution integrity binding, not an AI safety
 | Path | Contents |
 | --- | --- |
 | [`src/VerifiableInference.sol`](src/VerifiableInference.sol) | Normative Solidity `^0.8.20` enums, `InferenceClaim`, `InferenceClaims` library, and ERC-165 interfaces |
-| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier`, `Eip712SignerVerifier`, `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
+| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier` (action-bound claims: the proof binds `actionContext`), `NativeValuesZkVmVerifier` (rule 4 native public values, content-addressed claims with `context == 0`), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
 | [`test/`](test/) | Offline Foundry unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) suites |
 | [`docs/assets/viag-architecture.svg`](docs/assets/viag-architecture.svg) | Architecture diagram of claim hashing, verifier interfaces, and action gating |
+| [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | ERC-8551 MUST and SHOULD traceability matrix to tests |
+| [`docs/CONTEXT_BINDING.md`](docs/CONTEXT_BINDING.md) | Mermaid diagrams of how the zkVM verifiers bind `context`, and why a copied proof fails for another job |
+| [`docs/SOUNDNESS_DESCRIPTOR.md`](docs/SOUNDNESS_DESCRIPTOR.md) | Soundness descriptor format published with each verifier deployment (`IInferenceVerifier` rule 5) |
 | [`scripts/check_hygiene.py`](scripts/check_hygiene.py) | Deterministic check for dashes, smart quotes, banned phrases, and relative links |
 
 ## Development

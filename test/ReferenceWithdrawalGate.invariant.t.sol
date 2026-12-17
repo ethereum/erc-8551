@@ -22,7 +22,7 @@ contract InvariantMockZkGateway is IZkVmVerifierGateway {
         view
         override
     {
-        bytes calldata coreSeal = proofBytes.length > 4 ? proofBytes[:4] : proofBytes;
+        bytes calldata coreSeal = proofBytes.length > 8 ? proofBytes[:8] : proofBytes;
         if (!accepted[keccak256(abi.encode(programVKey, publicValues, coreSeal))]) {
             revert InvalidSeal();
         }
@@ -34,6 +34,7 @@ contract InvariantMockZkGateway is IZkVmVerifierGateway {
 ///         invalid proof attempts, fallback timeouts, unlocks, cancellations, and config rotations.
 contract WithdrawalGateHandler is TestBase {
     bytes32 internal constant GUEST_VKEY = keccak256("invariant-guest-vkey");
+    bytes4 internal constant PROOF_SELECTOR = 0x4388a21c;
     uint256 internal constant SIGNER_PK = 0xBEEF1234;
 
     ReferenceWithdrawalGate public immutable gate;
@@ -257,16 +258,26 @@ contract WithdrawalGateHandler is TestBase {
 
         if (verifierAddr == address(zkVerifier)) {
             bytes4 baseSeal = bytes4(keccak256(abi.encode("valid-seal", id, output)));
-            gateway.allow(GUEST_VKEY, abi.encode(digest), abi.encodePacked(baseSeal));
-            if (malleableSuffix == 0) {
-                return abi.encodePacked(baseSeal);
-            }
-            return abi.encodePacked(baseSeal, malleableSuffix);
+            gateway.allow(GUEST_VKEY, abi.encode(digest), abi.encodePacked(PROOF_SELECTOR, baseSeal));
+            return _zkEvidence(
+                id,
+                output,
+                malleableSuffix == 0
+                    ? abi.encodePacked(PROOF_SELECTOR, baseSeal)
+                    : abi.encodePacked(PROOF_SELECTOR, baseSeal, malleableSuffix)
+            );
         }
 
         bytes32 typed = keccak256(abi.encodePacked("\x19\x01", signerVerifier.domainSeparator(), digest));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_PK, typed);
         return abi.encodePacked(r, s, v);
+    }
+
+    /// @notice `ZkVmWrappedVerifier` evidence: the four claim fields, the gate as consumer, the action ID, the proof.
+    function _zkEvidence(bytes32 id, bytes memory output, bytes memory seal) private view returns (bytes memory) {
+        (, uint32 epoch, bytes32 inputCommitment,) = gate.getActionState(id);
+        (, bytes32 model, bytes32 policy,,) = gate.configs(epoch);
+        return abi.encode(model, inputCommitment, keccak256(output), policy, address(gate), id, seal);
     }
 }
 
@@ -276,6 +287,7 @@ contract ReferenceWithdrawalGateInvariantTest is TestBase {
     bytes32 private constant INITIAL_MODEL = keccak256("initial-model-v1");
     bytes32 private constant INITIAL_POLICY = keccak256("initial-policy-v1");
     bytes32 private constant GUEST_VKEY = keccak256("invariant-guest-vkey");
+    bytes4 private constant PROOF_SELECTOR = 0x4388a21c;
     uint256 private constant SIGNER_PK = 0xBEEF1234;
 
     address private bridge = address(0xB01D6E);
@@ -289,7 +301,7 @@ contract ReferenceWithdrawalGateInvariantTest is TestBase {
         vm.warp(1_700_000_000);
 
         InvariantMockZkGateway gateway = new InvariantMockZkGateway();
-        ZkVmWrappedVerifier zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY);
+        ZkVmWrappedVerifier zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, PROOF_SELECTOR);
         Eip712SignerVerifier signerVerifier =
             new Eip712SignerVerifier("ERCVerifiableInference", "1", vm.addr(SIGNER_PK));
 

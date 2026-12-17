@@ -16,7 +16,46 @@ import {IZkVmVerifierGateway, ZkVmWrappedVerifier} from "../src/reference/ZkVmWr
 import {Eip712SignerVerifier} from "../src/reference/Eip712SignerVerifier.sol";
 import {AsyncSettlementVerifier} from "../src/reference/AsyncSettlementVerifier.sol";
 import {ReferenceWithdrawalGate} from "../src/reference/ReferenceWithdrawalGate.sol";
+import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
 import {TestBase} from "./utils/TestBase.sol";
+
+/// @notice Minimal ERC-1271 smart wallet whose single EOA owner signs digests, with fault-injection modes.
+contract MockErc1271Wallet {
+    enum Mode {
+        Honest,
+        WrongMagic,
+        Reverts,
+        ShortReturn
+    }
+
+    bytes4 private constant MAGIC = 0x1626ba7e;
+    address public immutable owner;
+    Mode public mode;
+
+    constructor(address owner_) {
+        owner = owner_;
+    }
+
+    function setMode(Mode mode_) external {
+        mode = mode_;
+    }
+
+    function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
+        if (mode == Mode.Reverts) revert("wallet down");
+        if (mode == Mode.ShortReturn) {
+            assembly {
+                mstore(0, 0x1626ba7e00000000000000000000000000000000000000000000000000000000)
+                return(0, 4)
+            }
+        }
+        if (mode == Mode.WrongMagic) return 0xffffffff;
+        if (signature.length != 65) return 0xffffffff;
+        bytes32 r = bytes32(signature[:32]);
+        bytes32 s = bytes32(signature[32:64]);
+        uint8 v = uint8(signature[64]);
+        return ecrecover(hash, v, r, s) == owner ? MAGIC : bytes4(0xffffffff);
+    }
+}
 
 contract MockZkVmGateway is IZkVmVerifierGateway {
     mapping(bytes32 => bool) public accepted;
@@ -33,8 +72,8 @@ contract MockZkVmGateway is IZkVmVerifierGateway {
         view
         override
     {
-        // Ignore trailing bytes beyond 4 bytes to simulate malleable proof transcripts in V9 tests.
-        bytes calldata coreSeal = proofBytes.length > 4 ? proofBytes[:4] : proofBytes;
+        // Ignore bytes beyond the 4-byte selector and 4-byte core seal to simulate malleable proof transcripts.
+        bytes calldata coreSeal = proofBytes.length > 8 ? proofBytes[:8] : proofBytes;
         if (!accepted[keccak256(abi.encode(programVKey, publicValues, coreSeal))]) {
             revert InvalidSeal();
         }
@@ -161,6 +200,8 @@ contract VerifiableInferenceTest is TestBase {
     bytes32 private constant MODEL_ID = keccak256("llama-4-maverick-fp-v1");
     bytes32 private constant POLICY_ID = keccak256("flashprove-exact-match-v1");
     bytes32 private constant GUEST_VKEY = keccak256("sp1-flashprove-guest-v1");
+    /// @dev Pinned SP1 v6.1.0 Groth16 selector; every mock seal starts with it, followed by a 4-byte core seal.
+    bytes4 private constant PROOF_SELECTOR = 0x4388a21c;
 
     uint256 private constant SIGNER_PK = 0xA11CE;
     address private signerAddr;
@@ -182,7 +223,7 @@ contract VerifiableInferenceTest is TestBase {
 
         signerAddr = vm.addr(SIGNER_PK);
         gateway = new MockZkVmGateway();
-        zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY);
+        zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, PROOF_SELECTOR);
         signerVerifier = new Eip712SignerVerifier("ERCVerifiableInference", "1", signerAddr);
         asyncVerifier = new AsyncSettlementVerifier(1 ether, 7 days, challenger, aggregator);
 
@@ -300,12 +341,12 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 id1 = gate.queueWithdrawal(user, 2 ether);
 
         bytes memory cleanOut = hex"01";
-        bytes memory seal1 = hex"deadbeef";
+        bytes memory seal1 = hex"4388a21cdeadbeef";
         bytes32 digest1 = gate.claimDigestOf(id1, cleanOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest1), seal1);
 
         uint256 balBefore = user.balance;
-        gate.settleAction(id1, cleanOut, seal1);
+        gate.settleAction(id1, cleanOut, _zkEv(gate, id1, cleanOut, seal1));
         assertEq(user.balance, balBefore + 2 ether, "clean fast payout");
 
         (ActionStatus st1,,,) = gate.getActionState(id1);
@@ -314,12 +355,12 @@ contract VerifiableInferenceTest is TestBase {
         vm.prank(bridge);
         bytes32 id2 = gate.queueWithdrawal(user, 50 ether);
         bytes memory suspOut = hex"02";
-        bytes memory seal2 = hex"cafebabe";
+        bytes memory seal2 = hex"4388a21ccafebabe";
         bytes32 digest2 = gate.claimDigestOf(id2, suspOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest2), seal2);
 
         uint64 tSettle = uint64(vm.getBlockTimestamp());
-        gate.settleAction(id2, suspOut, seal2);
+        gate.settleAction(id2, suspOut, _zkEv(gate, id2, suspOut, seal2));
         assertEq(user.balance, balBefore + 2 ether, "suspicious must not release immediately");
 
         vm.expectRevert(
@@ -352,52 +393,59 @@ contract VerifiableInferenceTest is TestBase {
 
         bytes memory cleanOut = hex"01";
         bytes memory suspOut = hex"02";
-        bytes memory seal = hex"11223344";
+        bytes memory seal = hex"4388a21c11223344";
 
         bytes32 digest1Clean = gate.claimDigestOf(id1, cleanOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest1Clean), seal);
 
         // V6: Verdict substitution
         bytes32 digest1Susp = gate.claimDigestOf(id1, suspOut);
-        gateway.allow(GUEST_VKEY, abi.encode(digest1Susp), hex"55667788");
+        gateway.allow(GUEST_VKEY, abi.encode(digest1Susp), hex"4388a21c55667788");
+        bytes memory ev = _zkEv(gate, id1, cleanOut, hex"4388a21c55667788");
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest1Clean)
         );
-        gate.settleAction(id1, cleanOut, hex"55667788");
+        gate.settleAction(id1, cleanOut, ev);
 
         // V7: Same-contract cross-action replay
         bytes32 digest2Clean = gate.claimDigestOf(id2, cleanOut);
+        ev = _zkEv(gate, id2, cleanOut, seal);
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest2Clean)
         );
-        gate.settleAction(id2, cleanOut, seal);
+        gate.settleAction(id2, cleanOut, ev);
 
         // V8a: Cross-chain replay
         vm.chainId(10);
         bytes32 forkedDigest = gate.claimDigestOf(id1, cleanOut);
         assertTrue(forkedDigest != digest1Clean, "chainId changes claimDigest");
+        ev = _zkEv(gate, id1, cleanOut, seal);
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, forkedDigest)
         );
-        gate.settleAction(id1, cleanOut, seal);
+        gate.settleAction(id1, cleanOut, ev);
         vm.chainId(1);
 
         // Settle id1 legitimately, then attempt V9 malleable proof byte replay
-        gate.settleAction(id1, cleanOut, seal);
-        bytes memory mutatedMalleableSeal = hex"11223344ff";
-        (bool stillValid,) = zkVerifier.verifyInference(digest1Clean, mutatedMalleableSeal);
+        gate.settleAction(id1, cleanOut, _zkEv(gate, id1, cleanOut, seal));
+        _assertMalleableReplayBlocked(id1, digest1Clean);
+    }
+
+    function _assertMalleableReplayBlocked(bytes32 id1, bytes32 digest1Clean) private {
+        bytes memory mutated = _zkEv(gate, id1, hex"01", hex"4388a21c11223344ff");
+        (bool stillValid,) = zkVerifier.verifyInference(digest1Clean, mutated);
         assertTrue(stillValid, "underlying mock seal is malleable");
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.ActionNotPending.selector, id1, ActionStatus.SettledByProof)
         );
-        gate.settleAction(id1, cleanOut, mutatedMalleableSeal);
+        gate.settleAction(id1, hex"01", mutated);
     }
 
     function test_CrossContractReplayBlocked() public {
         vm.prank(bridge);
         bytes32 id1 = gate.queueWithdrawal(user, 1 ether);
         bytes memory cleanOut = hex"01";
-        bytes memory seal = hex"11223344";
+        bytes memory seal = hex"4388a21c11223344";
         bytes32 digest1Clean = gate.claimDigestOf(id1, cleanOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest1Clean), seal);
 
@@ -414,8 +462,9 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 idB1 = gateB.queueWithdrawal(user, 1 ether);
         bytes32 digestB1 = gateB.claimDigestOf(idB1, cleanOut);
         assertTrue(digestB1 != digest1Clean, "consumer address changes claimDigest");
+        bytes memory ev = _zkEv(gateB, idB1, cleanOut, seal);
         vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digestB1));
-        gateB.settleAction(idB1, cleanOut, seal);
+        gateB.settleAction(idB1, cleanOut, ev);
     }
 
     function test_ContextFreeReusableClaimsAndEip712MalleabilityAndFork() public {
@@ -490,7 +539,7 @@ contract VerifiableInferenceTest is TestBase {
 
     function test_AssuranceSpoofingAndMaskEnforcement() public {
         vm.expectRevert(ZkVmWrappedVerifier.ZeroAddress.selector);
-        new ZkVmWrappedVerifier(IZkVmVerifierGateway(address(0)), GUEST_VKEY);
+        new ZkVmWrappedVerifier(IZkVmVerifierGateway(address(0)), GUEST_VKEY, PROOF_SELECTOR);
 
         ReferenceWithdrawalGate.GateConfig memory badCfg = ReferenceWithdrawalGate.GateConfig({
             verifier: address(zkVerifier),
@@ -555,7 +604,7 @@ contract VerifiableInferenceTest is TestBase {
         vm.expectRevert(
             abi.encodeWithSelector(IInferenceActionGate.ProofWindowExpired.selector, id1, t0 + 1 hours, tLate)
         );
-        gate.settleAction(id1, hex"01", hex"deadbeef");
+        gate.settleAction(id1, hex"01", hex"4388a21cdeadbeef");
 
         // Anyone triggers fallback; unlockAt = max(t0 + 7d, tLate + 1d) = t0 + 7.5d
         gate.triggerFallback(id1);
@@ -620,8 +669,8 @@ contract VerifiableInferenceTest is TestBase {
         );
         gate.settleAction(inFlightId, hex"01", abi.encodePacked(r, s, v));
 
-        gateway.allow(GUEST_VKEY, abi.encode(digestInFlight), hex"abcd1234");
-        gate.settleAction(inFlightId, hex"01", hex"abcd1234");
+        gateway.allow(GUEST_VKEY, abi.encode(digestInFlight), hex"4388a21cabcd1234");
+        gate.settleAction(inFlightId, hex"01", _zkEv(gate, inFlightId, hex"01", hex"4388a21cabcd1234"));
     }
 
     function test_AsyncOptimisticDisputeAnd416ByteMerkleBatch() public {
@@ -688,12 +737,13 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 id = gate.queueWithdrawal(address(attacker), 5 ether);
 
         bytes memory cleanOut = hex"01";
-        bytes memory seal = hex"77889900";
+        bytes memory seal = hex"4388a21c77889900";
         bytes32 digest = gate.claimDigestOf(id, cleanOut);
         gateway.allow(GUEST_VKEY, abi.encode(digest), seal);
 
-        attacker.arm(id, cleanOut, seal);
-        gate.settleAction(id, cleanOut, seal);
+        bytes memory evidence = _zkEv(gate, id, cleanOut, seal);
+        attacker.arm(id, cleanOut, evidence);
+        gate.settleAction(id, cleanOut, evidence);
         assertFalse(attacker.reenterSucceeded(), "reentrancy blocked");
         assertEq(address(attacker).balance, 5 ether, "single payout only");
     }
@@ -738,8 +788,8 @@ contract VerifiableInferenceTest is TestBase {
         assertEq(bobInput, expectedBobInput, "split-drain defense reflects shrinking availableBalance");
 
         bytes32 bobDigest = smallGate.claimDigestOf(bobId, hex"01");
-        gateway.allow(GUEST_VKEY, abi.encode(bobDigest), hex"b0b00001");
-        smallGate.settleAction(bobId, hex"01", hex"b0b00001");
+        gateway.allow(GUEST_VKEY, abi.encode(bobDigest), hex"4388a21cb0b00001");
+        smallGate.settleAction(bobId, hex"01", _zkEv(smallGate, bobId, hex"01", hex"4388a21cb0b00001"));
         assertEq(smallGate.reservedBalance(), 4 ether, "reserved after Bob payout");
 
         uint64 tNow = uint64(vm.getBlockTimestamp());
@@ -794,6 +844,386 @@ contract VerifiableInferenceTest is TestBase {
         uint256 uBefore = user.balance;
         haloGate.settleAction(actionId, outBytes, evidence);
         assertEq(user.balance, uBefore + 2 ether, "Halo2 zero-in-circuit-Keccak payout");
+    }
+
+    /// @notice ERC-8551 IInferenceVerifier rule 3: signer-attested verifiers SHOULD support ERC-1271 contract signers.
+    function test_Erc1271ContractSignerAttestation() public {
+        uint256 ownerPk = 0xB0B;
+        MockErc1271Wallet wallet = new MockErc1271Wallet(vm.addr(ownerPk));
+        signerVerifier.setContractSigner(address(wallet), true);
+
+        bytes32 claimDigest = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: keccak256("prompt"),
+                outputCommitment: keccak256("reply"),
+                policyCommitment: POLICY_ID,
+                context: bytes32(0)
+            })
+        );
+        bytes memory sig;
+        {
+            bytes32 typedDigest = keccak256(abi.encodePacked("\x19\x01", signerVerifier.domainSeparator(), claimDigest));
+            (uint8 v, bytes32 r, bytes32 s) = vm.sign(ownerPk, typedDigest);
+            sig = abi.encodePacked(r, s, v);
+        }
+        bytes memory evidence = abi.encode(address(wallet), sig);
+
+        (bool ok, AssuranceClass cls) = signerVerifier.verifyInference(claimDigest, evidence);
+        assertTrue(ok && cls == AssuranceClass.SignerAttested, "authorized ERC-1271 wallet must attest");
+
+        // Negative control: the wallet's signature over one claim must not verify another claim.
+        (bool okOther, AssuranceClass clsOther) = signerVerifier.verifyInference(keccak256("other-claim"), evidence);
+        assertTrue(!okOther && clsOther == AssuranceClass.Unverified, "ERC-1271 claim substitution must fail");
+
+        // Negative controls: wallet faults return (false, Unverified) rather than attesting or reverting.
+        MockErc1271Wallet.Mode[3] memory faults =
+            [MockErc1271Wallet.Mode.WrongMagic, MockErc1271Wallet.Mode.Reverts, MockErc1271Wallet.Mode.ShortReturn];
+        for (uint256 i = 0; i < faults.length; ++i) {
+            wallet.setMode(faults[i]);
+            (bool okFault, AssuranceClass clsFault) = signerVerifier.verifyInference(claimDigest, evidence);
+            assertTrue(!okFault && clsFault == AssuranceClass.Unverified, "ERC-1271 wallet fault must fail");
+        }
+        wallet.setMode(MockErc1271Wallet.Mode.Honest);
+
+        // Negative control: a revoked wallet no longer attests.
+        signerVerifier.setContractSigner(address(wallet), false);
+        (bool okRevoked,) = signerVerifier.verifyInference(claimDigest, evidence);
+        assertFalse(okRevoked, "revoked ERC-1271 wallet must fail");
+
+        // Negative control: an authorized EOA named in the contract-signer encoding does not bypass ecrecover rules.
+        (bool okEoaEncoded,) = signerVerifier.verifyInference(claimDigest, abi.encode(signerAddr, sig));
+        assertFalse(okEoaEncoded, "codeless signer in ERC-1271 encoding must fail");
+
+        // Negative control: an EOA-registered wallet address is not a contract signer.
+        signerVerifier.setSigner(address(wallet), true);
+        (bool okWrongKind,) = signerVerifier.verifyInference(claimDigest, evidence);
+        assertFalse(okWrongKind, "wallet registered as an EOA signer must not attest through ERC-1271");
+    }
+
+    /// @notice Negative control: code at an authorized EOA (an EIP-7702 delegation, simulated with `etch`) must not
+    ///         let that code sign for the EOA through ERC-1271. The EOA key alone authorizes the EOA.
+    function test_DelegatedEoaCannotAttestThroughErc1271() public {
+        uint256 sessionPk = 0x5E55;
+        MockErc1271Wallet delegate = new MockErc1271Wallet(vm.addr(sessionPk));
+        vm.etch(signerAddr, address(delegate).code);
+
+        bytes32 claimDigest = keccak256("any-claim");
+        bytes32 typedDigest = keccak256(abi.encodePacked("\x19\x01", signerVerifier.domainSeparator(), claimDigest));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(sessionPk, typedDigest);
+        (bool ok, AssuranceClass cls) =
+            signerVerifier.verifyInference(claimDigest, abi.encode(signerAddr, abi.encodePacked(r, s, v)));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "delegate code must not sign for an authorized EOA");
+
+        (v, r, s) = vm.sign(SIGNER_PK, typedDigest);
+        (ok, cls) = signerVerifier.verifyInference(claimDigest, abi.encodePacked(r, s, v));
+        assertTrue(ok && cls == AssuranceClass.SignerAttested, "the EOA key still attests");
+    }
+
+    /// @notice Negative controls: a pinned proof selector rejects proofs for any other verifier route.
+    function test_ZkVmAdaptersEnforcePinnedProofSelector() public {
+        bytes4 sel = 0x4388a21c;
+        ZkVmWrappedVerifier wrapped = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, sel);
+        bytes32 inp = keccak256("prompt");
+        bytes32 out = keccak256("reply");
+        bytes32 job = bytes32(uint256(1));
+        bytes32 digest = _actionDigest(inp, out, InferenceClaims.actionContext(address(this), job));
+        // The mock gateway keys seals by their first 4 bytes, so each seal here is exactly one selector long.
+        bytes memory good = abi.encodePacked(sel);
+        bytes memory otherRoute = abi.encodePacked(bytes4(0x11223344));
+        gateway.allow(GUEST_VKEY, abi.encode(digest), good);
+        gateway.allow(GUEST_VKEY, abi.encode(digest), otherRoute);
+        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a2");
+        (bool ok, AssuranceClass cls) =
+            wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, good));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "pinned route verifies");
+        (ok, cls) = wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, otherRoute));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "other route must fail");
+        (ok, cls) = wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, hex"4388a2"));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "proof shorter than a selector must fail");
+
+        NativeFixture memory f = _nativeFixture();
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, sel, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy);
+        gateway.allow(GUEST_VKEY, f.publicValues, good);
+        gateway.allow(GUEST_VKEY, f.publicValues, otherRoute);
+        (ok, cls) = nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, good));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "native pinned route verifies");
+        (ok, cls) = nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, otherRoute));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "native other route must fail");
+        assertEq(bytes32(nv.proofSelector()), bytes32(sel), "selector exposed");
+        assertEq(bytes32(wrapped.proofSelector()), bytes32(sel), "selector exposed");
+    }
+
+    struct NativeFixture {
+        NativeValuesZkVmVerifier nv;
+        bytes32 nativeModel;
+        bytes32 nativePolicy;
+        bytes32 inputC;
+        bytes32 outputC;
+        bytes32 ctx;
+        bytes32 digest;
+        bytes publicValues;
+        bytes seal;
+    }
+
+    function _nativeFixture() private returns (NativeFixture memory f) {
+        f.nativeModel = keccak256("sha256-of-int-weights");
+        f.nativePolicy = keccak256("greedy-p512-o512");
+        f.nv = new NativeValuesZkVmVerifier(
+            gateway, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy
+        );
+        f.inputC = keccak256("prompt-token-ids");
+        f.outputC = keccak256("reply-token-ids-with-eos");
+        f.ctx = bytes32(0);
+        f.publicValues = abi.encode(f.nativeModel, f.nativePolicy, f.inputC, f.outputC);
+        f.seal = hex"4388a21c5ea15ea1";
+        gateway.allow(GUEST_VKEY, f.publicValues, f.seal);
+        f.digest = InferenceClaims.hashClaim(_nativeClaim(f));
+    }
+
+    function _nativeClaim(NativeFixture memory f) private pure returns (InferenceClaim memory) {
+        return InferenceClaim({
+            modelCommitment: MODEL_ID,
+            inputCommitment: f.inputC,
+            outputCommitment: f.outputC,
+            policyCommitment: POLICY_ID,
+            context: f.ctx
+        });
+    }
+
+    /// @notice ERC-8551 IInferenceVerifier rule 4 and commitment rules: rebuild `claimDigest` from native public values.
+    function test_NativeValuesAdapterRebuildsClaimDigest() public {
+        NativeFixture memory f = _nativeFixture();
+
+        (bool ok, AssuranceClass cls) = f.nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, f.seal));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "rebuilt digest must verify");
+        assertEq(uint256(f.nv.supportedAssuranceClasses()), uint256(1) << 2, "only WrappedValidityProof");
+        assertTrue(f.nv.supportsInterface(0x3479cc03) && f.nv.supportsInterface(0x01ffc9a7), "ERC-165");
+    }
+
+    /// @notice Negative controls: each claim field that disagrees with the native values or pins must fail.
+    function test_NativeValuesAdapterClaimFieldMismatches() public {
+        NativeFixture memory f = _nativeFixture();
+        bytes memory evidence = abi.encode(f.publicValues, f.ctx, f.seal);
+        InferenceClaim memory claim = _nativeClaim(f);
+        for (uint256 i = 0; i < 5; ++i) {
+            InferenceClaim memory t = InferenceClaim({
+                modelCommitment: i == 0 ? keccak256("wrong-model") : claim.modelCommitment,
+                inputCommitment: i == 1 ? keccak256("wrong-input") : claim.inputCommitment,
+                outputCommitment: i == 2 ? keccak256("wrong-output") : claim.outputCommitment,
+                policyCommitment: i == 3 ? keccak256("wrong-policy") : claim.policyCommitment,
+                context: i == 4 ? keccak256("wrong-context") : claim.context
+            });
+            (bool ok, AssuranceClass cls) = f.nv.verifyInference(InferenceClaims.hashClaim(t), evidence);
+            assertTrue(!ok && cls == AssuranceClass.Unverified, "claim field mismatch must fail");
+        }
+    }
+
+    /// @notice Negative controls: native values outside the pins, missing proofs, and relabelled proofs must fail.
+    function test_NativeValuesAdapterNativeValueTampering() public {
+        NativeFixture memory f = _nativeFixture();
+
+        bytes memory badModel = abi.encode(keccak256("other-weights"), f.nativePolicy, f.inputC, f.outputC);
+        gateway.allow(GUEST_VKEY, badModel, f.seal);
+        (bool okModel,) = f.nv.verifyInference(f.digest, abi.encode(badModel, f.ctx, f.seal));
+        assertFalse(okModel, "unpinned native model must fail");
+
+        bytes memory badPolicy = abi.encode(f.nativeModel, keccak256("other-policy"), f.inputC, f.outputC);
+        gateway.allow(GUEST_VKEY, badPolicy, f.seal);
+        (bool okPolicy,) = f.nv.verifyInference(f.digest, abi.encode(badPolicy, f.ctx, f.seal));
+        assertFalse(okPolicy, "unpinned native policy must fail");
+
+        (bool okSeal, AssuranceClass clsSeal) =
+            f.nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, hex"4388a21cdeadbeef"));
+        assertTrue(!okSeal && clsSeal == AssuranceClass.Unverified, "invalid seal must fail");
+
+        bytes memory otherOut = abi.encode(f.nativeModel, f.nativePolicy, f.inputC, keccak256("truncated-reply"));
+        gateway.allow(GUEST_VKEY, otherOut, hex"4388a21c0bad0bad");
+        (bool okRelabel,) = f.nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, hex"4388a21c0bad0bad"));
+        assertFalse(okRelabel, "proof for other public values must fail");
+    }
+
+    /// @notice D-lite: the wrapped verifier rebuilds `context = actionContext(consumer, actionId)` from evidence, so a
+    ///         proof for one action, consumer or chain never verifies another, and a zero context never verifies.
+    function test_WrappedVerifierRequiresActionContext() public {
+        bytes32 inp = keccak256("prompt");
+        bytes32 out = keccak256("reply");
+        address consumerA = address(0xA0);
+        bytes32 job1 = bytes32(uint256(1));
+        bytes32 digestA1 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job1));
+        bytes memory seal = hex"4388a21c7e570001";
+        gateway.allow(GUEST_VKEY, abi.encode(digestA1), seal);
+
+        (bool ok, AssuranceClass cls) =
+            zkVerifier.verifyInference(digestA1, _wrappedEvidence(inp, out, consumerA, job1, seal));
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "action-bound proof verifies");
+
+        // Same proof, another job at the same consumer: the attacker supplies matching evidence for job 2.
+        bytes32 job2 = bytes32(uint256(2));
+        bytes32 digestA2 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job2));
+        _wrappedNo(digestA2, _wrappedEvidence(inp, out, consumerA, job2, seal), "proof replayed for another job");
+        // Same proof, another consumer.
+        address consumerB = address(0xB0);
+        bytes32 digestB1 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerB, job1));
+        _wrappedNo(digestB1, _wrappedEvidence(inp, out, consumerB, job1, seal), "proof replayed at another consumer");
+        // Evidence that disagrees with the consumer's digest.
+        _wrappedNo(digestA1, _wrappedEvidence(inp, out, consumerB, job1, seal), "wrong consumer in evidence");
+        _wrappedNo(digestA1, _wrappedEvidence(inp, out, consumerA, job2, seal), "wrong action ID in evidence");
+        _wrappedNo(digestA1, _wrappedEvidence(keccak256("x"), out, consumerA, job1, seal), "wrong input");
+        _wrappedNo(digestA1, _wrappedEvidence(inp, keccak256("x"), consumerA, job1, seal), "wrong output");
+    }
+
+    /// @notice D-lite: a zero context, a context from another chain, or a bare proof never verifies.
+    function test_WrappedVerifierRejectsZeroOrForeignContext() public {
+        bytes32 inp = keccak256("prompt");
+        bytes32 out = keccak256("reply");
+        address consumerA = address(0xA0);
+        bytes32 job1 = bytes32(uint256(1));
+        bytes memory seal = hex"4388a21c7e570001";
+
+        // A proof of a zero-context claim never verifies, whatever evidence comes with it.
+        bytes32 digestZero = _actionDigest(inp, out, bytes32(0));
+        gateway.allow(GUEST_VKEY, abi.encode(digestZero), seal);
+        _wrappedNo(digestZero, _wrappedEvidence(inp, out, consumerA, job1, seal), "zero context must fail");
+
+        // A context built on another chain fails here, even with a valid proof of it.
+        vm.chainId(10);
+        bytes32 digestOtherChain = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job1));
+        vm.chainId(1);
+        gateway.allow(GUEST_VKEY, abi.encode(digestOtherChain), seal);
+        _wrappedNo(digestOtherChain, _wrappedEvidence(inp, out, consumerA, job1, seal), "other chain must fail");
+
+        // Evidence too short to hold the fields fails instead of verifying a bare proof.
+        bytes32 digestA1 = _actionDigest(inp, out, InferenceClaims.actionContext(consumerA, job1));
+        gateway.allow(GUEST_VKEY, abi.encode(digestA1), seal);
+        _wrappedNo(digestA1, seal, "bare proof without action fields must fail");
+    }
+
+    /// @notice D-lite: the native-values verifier takes `context` from evidence, so it accepts only `context == 0`.
+    function test_NativeValuesVerifierRejectsNonZeroContext() public {
+        NativeFixture memory f = _nativeFixture();
+        bytes32 ctx = InferenceClaims.actionContext(address(this), bytes32(uint256(7)));
+        InferenceClaim memory claim = _nativeClaim(f);
+        claim.context = ctx;
+        (bool ok, AssuranceClass cls) =
+            f.nv.verifyInference(InferenceClaims.hashClaim(claim), abi.encode(f.publicValues, ctx, f.seal));
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "unproven non-zero context must fail");
+    }
+
+    function _actionDigest(bytes32 inp, bytes32 out, bytes32 context) private pure returns (bytes32) {
+        return InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: inp,
+                outputCommitment: out,
+                policyCommitment: POLICY_ID,
+                context: context
+            })
+        );
+    }
+
+    function _wrappedEvidence(bytes32 inp, bytes32 out, address consumer, bytes32 actionId, bytes memory seal)
+        private
+        pure
+        returns (bytes memory)
+    {
+        return abi.encode(MODEL_ID, inp, out, POLICY_ID, consumer, actionId, seal);
+    }
+
+    /// @notice Builds `ZkVmWrappedVerifier` evidence for a gate action from the gate's own config and action state.
+    function _zkEv(ReferenceWithdrawalGate g, bytes32 id, bytes memory out, bytes memory seal)
+        private
+        view
+        returns (bytes memory)
+    {
+        (, uint32 epoch, bytes32 inp,) = g.getActionState(id);
+        (, bytes32 model, bytes32 policy,,) = g.configs(epoch);
+        return abi.encode(model, inp, keccak256(out), policy, address(g), id, seal);
+    }
+
+    function _wrappedNo(bytes32 digest, bytes memory evidence, string memory reason) private view {
+        (bool ok, AssuranceClass cls) = zkVerifier.verifyInference(digest, evidence);
+        assertTrue(!ok && cls == AssuranceClass.Unverified, reason);
+    }
+
+    /// @notice A zero proof selector would let the prover or a gateway owner choose the verifier version, so both
+    ///         zkVM adapters refuse it at deployment.
+    function test_ZkVmAdaptersRejectZeroProofSelector() public {
+        vm.expectRevert(ZkVmWrappedVerifier.ZeroProofSelector.selector);
+        new ZkVmWrappedVerifier(gateway, GUEST_VKEY, bytes4(0));
+        vm.expectRevert(NativeValuesZkVmVerifier.ZeroProofSelector.selector);
+        new NativeValuesZkVmVerifier(
+            gateway, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
+        );
+    }
+
+    function test_NativeValuesAdapterRejectsZeroGateway() public {
+        vm.expectRevert(NativeValuesZkVmVerifier.ZeroAddress.selector);
+        new NativeValuesZkVmVerifier(
+            IZkVmVerifierGateway(address(0)),
+            GUEST_VKEY,
+            PROOF_SELECTOR,
+            MODEL_ID,
+            POLICY_ID,
+            keccak256("m"),
+            keccak256("p")
+        );
+    }
+
+    /// @notice ERC-8551 gate rules 2 to 4: unknown actions report `None` and revert `ActionNotFound`; the proof window
+    ///         includes `deadline` itself, and fallback opens strictly after it.
+    function test_UnknownActionAndInclusiveDeadline() public {
+        bytes32 unknown = keccak256("never-queued");
+        (ActionStatus stUnknown,,,) = gate.getActionState(unknown);
+        assertEq(uint256(stUnknown), uint256(ActionStatus.None), "unknown action reports None");
+        vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.ActionNotFound.selector, unknown));
+        gate.claimDigestOf(unknown, hex"01");
+        vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.ActionNotFound.selector, unknown));
+        gate.settleAction(unknown, hex"01", hex"4388a21cdeadbeef");
+        vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.ActionNotFound.selector, unknown));
+        gate.triggerFallback(unknown);
+
+        vm.prank(bridge);
+        bytes32 id = gate.queueWithdrawal(user, 1 ether);
+        (,,, uint64 deadline) = gate.getActionState(id);
+        vm.warp(deadline);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(IInferenceActionGate.ProofWindowNotExpired.selector, id, deadline, deadline)
+        );
+        gate.triggerFallback(id);
+
+        bytes32 digest = gate.claimDigestOf(id, hex"01");
+        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a21cdeadbeef");
+        gate.settleAction(id, hex"01", _zkEv(gate, id, hex"01", hex"4388a21cdeadbeef"));
+        (ActionStatus st,,,) = gate.getActionState(id);
+        assertEq(uint256(st), uint256(ActionStatus.SettledByProof), "settlement at deadline is inclusive");
+    }
+
+    /// @notice ERC-8551 verifier rule 2 (bit 0 clear, success classes advertised) and gate rule 1 (`gracePeriod > 0`).
+    function test_ReferenceAssuranceMasksAndGracePeriod() public {
+        uint8 wrapped = uint8(1) << uint8(AssuranceClass.WrappedValidityProof);
+        uint8 signer = uint8(1) << uint8(AssuranceClass.SignerAttested);
+        uint8 validity = uint8(1) << uint8(AssuranceClass.ValidityProof);
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
+            gateway, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
+        );
+
+        assertEq(uint256(zkVerifier.supportedAssuranceClasses()), uint256(wrapped), "zkVerifier mask");
+        assertEq(uint256(nv.supportedAssuranceClasses()), uint256(wrapped), "native-values mask");
+        assertEq(uint256(signerVerifier.supportedAssuranceClasses()), uint256(signer), "signer mask");
+        assertEq(uint256(asyncVerifier.supportedAssuranceClasses()), uint256(validity | wrapped | signer), "async mask");
+
+        ReferenceWithdrawalGate.GateConfig memory cfg = ReferenceWithdrawalGate.GateConfig({
+            verifier: address(zkVerifier),
+            modelCommitment: MODEL_ID,
+            policyCommitment: POLICY_ID,
+            allowedAssuranceMask: wrapped,
+            gracePeriod: 0
+        });
+        vm.expectRevert(ReferenceWithdrawalGate.InvalidGracePeriod.selector);
+        new ReferenceWithdrawalGate(bridge, council, 7 days, 1 days, 7 days, cfg);
     }
 
     function test_Gas_HashClaimAndActionContext() public view {
