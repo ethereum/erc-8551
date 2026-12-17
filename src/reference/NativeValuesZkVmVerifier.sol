@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {IERC165, AssuranceClass, InferenceClaim, InferenceClaims, IInferenceVerifier} from "../VerifiableInference.sol";
-import {IZkVmVerifierGateway} from "./ZkVmWrappedVerifier.sol";
+import {IZkVmVerifierGateway, callZkVmGateway} from "./ZkVmWrappedVerifier.sol";
 
 /// @title NativeValuesZkVmVerifier
 /// @notice Adapter for zkVM guests that commit their own native public values instead of `claimDigest`
@@ -15,7 +15,9 @@ import {IZkVmVerifierGateway} from "./ZkVmWrappedVerifier.sol";
 ///      recommended form is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment,
 ///      pinnedFilesHash))`. `context` comes from `evidence`, which the proof does not cover, so the adapter accepts only
 ///      `context == 0` (content-addressed claims). Action-bound claims must bind the action inside `inputCommitment`
-///      or use `ZkVmWrappedVerifier`. The gateway hashes `publicValues` into its own public input, so `claimDigest` never enters a scalar field unchecked.
+///      or use `ZkVmWrappedVerifier`. The gateway hashes `publicValues` into its own public input, so `claimDigest`
+///      never enters a scalar field unchecked. Forwards at most `ZKVM_PROOF_GAS_LIMIT` gas to the gateway and reverts
+///      with `InsufficientProofGas` when a failed call may have been starved of gas (see `ZkVmWrappedVerifier`).
 contract NativeValuesZkVmVerifier is IInferenceVerifier {
     /// @notice Underlying zkVM verification gateway contract.
     IZkVmVerifierGateway public immutable gateway;
@@ -95,11 +97,10 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
             return (false, AssuranceClass.Unverified);
         }
 
-        try gateway.verifyProof(programVKey, publicValues, proofBytes) {
-            return (true, AssuranceClass.WrappedValidityProof);
-        } catch {
-            return (false, AssuranceClass.Unverified);
-        }
+        bytes memory data = abi.encodeCall(IZkVmVerifierGateway.verifyProof, (programVKey, publicValues, proofBytes));
+        return callZkVmGateway(gateway, data)
+            ? (true, AssuranceClass.WrappedValidityProof)
+            : (false, AssuranceClass.Unverified);
     }
 
     /// @notice Decodes the guest's native public values, checks native model and policy against the pins, and returns

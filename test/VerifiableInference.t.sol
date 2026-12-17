@@ -12,12 +12,20 @@ import {
     IAsyncInferenceVerifier,
     IInferenceActionGate
 } from "../src/VerifiableInference.sol";
-import {IZkVmVerifierGateway, ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {
+    IZkVmVerifierGateway,
+    InsufficientProofGas,
+    ZKVM_PROOF_GAS_LIMIT,
+    ZkVmWrappedVerifier
+} from "../src/reference/ZkVmWrappedVerifier.sol";
 import {Eip712SignerVerifier} from "../src/reference/Eip712SignerVerifier.sol";
 import {AsyncSettlementVerifier} from "../src/reference/AsyncSettlementVerifier.sol";
 import {ReferenceWithdrawalGate} from "../src/reference/ReferenceWithdrawalGate.sol";
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
+import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "./utils/TestBase.sol";
+import {VerifiedClaimLog} from "../script/DeployFlashProveD1.s.sol";
+import {ActionClaimLog} from "../script/DeployActionBoundD1.s.sol";
 
 /// @notice Minimal ERC-1271 smart wallet whose single EOA owner signs digests, with fault-injection modes.
 contract MockErc1271Wallet {
@@ -57,6 +65,55 @@ contract MockErc1271Wallet {
     }
 }
 
+/// @dev Gateway whose check never finishes: models a malformed proof that exhausts a precompile call.
+contract GasBurningGateway is IZkVmVerifierGateway {
+    /// @inheritdoc IZkVmVerifierGateway
+    function verifyProof(bytes32, bytes calldata, bytes calldata) external view override {
+        uint256 x;
+        while (gasleft() > 0) {
+            x = uint256(keccak256(abi.encode(x)));
+        }
+    }
+}
+
+/// @dev Gateway that accepts every proof after spending about 200,000 gas, like a real pairing check.
+contract GasHungryGateway is IZkVmVerifierGateway {
+    /// @inheritdoc IZkVmVerifierGateway
+    function verifyProof(bytes32, bytes calldata, bytes calldata) external view override {
+        uint256 start = gasleft();
+        uint256 x;
+        while (start - gasleft() < 200_000) {
+            x = uint256(keccak256(abi.encode(x)));
+        }
+    }
+}
+
+/// @dev Inner verifier that needs about 700,000 gas before it accepts.
+contract GasHungryInnerVerifier {
+    function check() external view {
+        uint256 start = gasleft();
+        uint256 x;
+        while (start - gasleft() < 700_000) {
+            x = uint256(keccak256(abi.encode(x)));
+        }
+    }
+}
+
+/// @dev Gateway that routes to an inner verifier through two more call frames, like SP1's gateway and its
+///      verifier, so each frame keeps back 1/64 of its gas and returns it on failure.
+contract NestedGasHungryGateway is IZkVmVerifierGateway {
+    GasHungryInnerVerifier public immutable inner = new GasHungryInnerVerifier();
+
+    /// @inheritdoc IZkVmVerifierGateway
+    function verifyProof(bytes32, bytes calldata, bytes calldata) external view override {
+        NestedGasHungryGateway(address(this)).route();
+    }
+
+    function route() external view {
+        inner.check();
+    }
+}
+
 contract MockZkVmGateway is IZkVmVerifierGateway {
     mapping(bytes32 => bool) public accepted;
 
@@ -77,6 +134,43 @@ contract MockZkVmGateway is IZkVmVerifierGateway {
         if (!accepted[keccak256(abi.encode(programVKey, publicValues, coreSeal))]) {
             revert InvalidSeal();
         }
+    }
+}
+
+/// @dev Verifier that accepts every claim with a fixed class and declares a fixed mask (which may lie).
+contract AcceptAllVerifier is IInferenceVerifier {
+    AssuranceClass public immutable cls;
+    uint8 public immutable mask;
+
+    constructor(AssuranceClass cls_, uint8 mask_) {
+        cls = cls_;
+        mask = mask_;
+    }
+
+    /// @inheritdoc IERC165
+    function supportsInterface(bytes4 id) external pure override returns (bool) {
+        return id == type(IERC165).interfaceId || id == type(IInferenceVerifier).interfaceId;
+    }
+
+    /// @inheritdoc IInferenceVerifier
+    function supportedAssuranceClasses() external view override returns (uint8) {
+        return mask;
+    }
+
+    /// @inheritdoc IInferenceVerifier
+    function verifyInference(bytes32, bytes calldata) external view override returns (bool, AssuranceClass) {
+        return (true, cls);
+    }
+}
+
+/// @dev ERC-165 contract with a valid-looking mask that does not claim `IInferenceVerifier`.
+contract NotAVerifier {
+    function supportsInterface(bytes4 id) external pure returns (bool) {
+        return id == type(IERC165).interfaceId;
+    }
+
+    function supportedAssuranceClasses() external pure returns (uint8) {
+        return uint8(1) << 2;
     }
 }
 
@@ -993,6 +1087,178 @@ contract VerifiableInferenceTest is TestBase {
     }
 
     /// @notice ERC-8551 IInferenceVerifier rule 4 and commitment rules: rebuild `claimDigest` from native public values.
+    /// @notice A gateway that burns all gas it is given costs the caller at most the pinned proof gas limit.
+    function test_ZkVmProofGasIsCapped() public {
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        GasBurningGateway burner = new GasBurningGateway();
+        IInferenceVerifier[2] memory vs = [
+            IInferenceVerifier(address(new ZkVmWrappedVerifier(burner, GUEST_VKEY, PROOF_SELECTOR))),
+            IInferenceVerifier(
+                address(new NativeValuesZkVmVerifier(burner, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np))
+            )
+        ];
+        bytes memory pv = abi.encode(nm, np, keccak256("in"), keccak256("out"));
+        bytes32 digest = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: keccak256("in"),
+                outputCommitment: keccak256("out"),
+                policyCommitment: POLICY_ID,
+                context: bytes32(0)
+            })
+        );
+        bytes32[2] memory digests = [_probeDigest(), digest];
+        bytes[2] memory evidence = [_probeEv(hex"4388a21c5ea15ea1"), abi.encode(pv, bytes32(0), hex"4388a21c5ea15ea1")];
+        for (uint256 i = 0; i < 2; i++) {
+            uint256 before = gasleft();
+            (bool ok, AssuranceClass cls) = vs[i].verifyInference{gas: 20_000_000}(digests[i], evidence[i]);
+            uint256 used = before - gasleft();
+            assertTrue(!ok && cls == AssuranceClass.Unverified, "burning gateway rejects");
+            assertLe(used, ZKVM_PROOF_GAS_LIMIT + 60_000, "gas used is bounded by the cap");
+        }
+    }
+
+    /// @notice Too little gas to forward the full cap reverts instead of reporting a valid proof as invalid.
+    function test_ZkVmProofGasStarvationReverts() public {
+        GasHungryGateway hungry = new GasHungryGateway();
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
+        bytes32 pd = _probeDigest();
+        bytes memory pe = _probeEv(hex"4388a21c5ea15ea1");
+        (bool ok, AssuranceClass cls) = v.verifyInference{gas: 5_000_000}(pd, pe);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies");
+        // A valid proof needs only the gas it uses, not the whole cap, so ordinary gas estimation works.
+        (ok, cls) = v.verifyInference{gas: 300_000}(pd, pe);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "modest gas verifies");
+        vm.expectRevert(InsufficientProofGas.selector);
+        v.verifyInference{gas: 150_000}(pd, pe);
+
+        // A nested gateway returns each frame's 1/64 reserve on failure, so a starved valid proof can leave the
+        // adapter more than 1/63 of the cap. Sweep caller gas below and around the inner cost: never a false "invalid".
+        ZkVmWrappedVerifier nested = new ZkVmWrappedVerifier(new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR);
+        for (uint256 g = 600_000; g <= 1_200_000; g += 25_000) {
+            try nested.verifyInference{gas: g}(pd, pe) returns (bool okN, AssuranceClass clsN) {
+                assertTrue(okN && clsN == AssuranceClass.WrappedValidityProof, "nested: valid or revert, never invalid");
+            } catch (bytes memory reason) {
+                assertEq(bytes4(reason), InsufficientProofGas.selector, "nested: starved call reverts");
+            }
+        }
+
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
+        bytes memory pv = abi.encode(nm, np, keccak256("in"), keccak256("out"));
+        bytes32 digest = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: keccak256("in"),
+                outputCommitment: keccak256("out"),
+                policyCommitment: POLICY_ID,
+                context: bytes32(0)
+            })
+        );
+        bytes memory ev = abi.encode(pv, bytes32(0), hex"4388a21c5ea15ea1");
+        (ok, cls) = nv.verifyInference{gas: 5_000_000}(digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies (native)");
+        vm.expectRevert(InsufficientProofGas.selector);
+        nv.verifyInference{gas: 150_000}(digest, ev);
+    }
+
+    /// @notice Large evidence must not let a starved valid proof be reported as `(false, Unverified)`: copying the
+    ///         evidence into the gateway call's memory happens before the gas check, never between it and the call.
+    function test_ZkVmProofGasStarvationWithLargeEvidence() public {
+        GasHungryGateway hungry = new GasHungryGateway();
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
+        // The adapter decodes the 300 KB proof and re-encodes it for the gateway before reading `gasleft()`. The sweep
+        // must see both outcomes, so it reaches the gateway call rather than starving earlier every time.
+        bytes memory wrappedCall =
+            abi.encodeCall(v.verifyInference, (_probeDigest(), _probeEv(_selectorPadded(300_000))));
+        uint256 valid;
+        uint256 starved;
+        for (uint256 g = 1_000_000; g <= 2_000_000; g += 25_000) {
+            if (_assertValidOrStarved(address(v), wrappedCall, g)) ++valid;
+            else ++starved;
+        }
+        assertTrue(valid > 0 && starved > 0, "large evidence: sweep reaches the gateway and the starvation path");
+
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, nv);
+        InferenceClaim memory claim = InferenceClaim({
+            modelCommitment: MODEL_ID,
+            inputCommitment: keccak256("in"),
+            outputCommitment: keccak256("out"),
+            policyCommitment: POLICY_ID,
+            context: bytes32(0)
+        });
+        bytes memory sub =
+            abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), _selectorPadded(500_000));
+        bytes memory call =
+            abi.encodeCall(r.verifyInference, (InferenceClaims.hashClaim(claim), abi.encode(claim, sub)));
+        for (uint256 g = 3_800_000; g <= 5_000_000; g += 50_000) {
+            _assertValidOrStarved(address(r), call, g);
+        }
+    }
+
+    /// @dev Zero-filled proof of `length` bytes that starts with the pinned selector, so it reaches the gateway.
+    function _selectorPadded(uint256 length) private pure returns (bytes memory proof) {
+        proof = new bytes(length);
+        for (uint256 i; i < 4; ++i) {
+            proof[i] = PROOF_SELECTOR[i];
+        }
+    }
+
+    /// @notice A gateway address without code must never make a proof verify.
+    function test_ZkVmCodelessGatewayNeverVerifies() public {
+        IZkVmVerifierGateway none = IZkVmVerifierGateway(address(0xC0DE1E55));
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(none, GUEST_VKEY, PROOF_SELECTOR);
+        _assertNotValid(
+            address(v), abi.encodeCall(v.verifyInference, (_probeDigest(), _probeEv(hex"4388a21c5ea15ea1")))
+        );
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(none, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
+        bytes32 digest = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL_ID,
+                inputCommitment: keccak256("in"),
+                outputCommitment: keccak256("out"),
+                policyCommitment: POLICY_ID,
+                context: bytes32(0)
+            })
+        );
+        bytes memory ev =
+            abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"4388a21c5ea15ea1");
+        _assertNotValid(address(nv), abi.encodeCall(nv.verifyInference, (digest, ev)));
+    }
+
+    function _assertValidOrStarved(address target, bytes memory call, uint256 g) private view returns (bool ok) {
+        bytes memory ret;
+        (ok, ret) = target.staticcall{gas: g}(call);
+        if (ok) {
+            (bool valid, AssuranceClass cls) = abi.decode(ret, (bool, AssuranceClass));
+            assertTrue(valid && cls == AssuranceClass.WrappedValidityProof, "large evidence: valid or revert");
+        } else {
+            // A starved call reverts, with InsufficientProofGas or by running out of gas (empty revert data).
+            assertTrue(
+                ret.length == 0 || bytes4(ret) == InsufficientProofGas.selector, "large evidence: starved call reverts"
+            );
+        }
+    }
+
+    function _assertNotValid(address target, bytes memory call) private view {
+        (bool ok, bytes memory ret) = target.staticcall(call);
+        if (ok) {
+            (bool valid,) = abi.decode(ret, (bool, AssuranceClass));
+            assertFalse(valid, "codeless gateway must not verify");
+        }
+    }
+
     function test_NativeValuesAdapterRebuildsClaimDigest() public {
         NativeFixture memory f = _nativeFixture();
 
@@ -1142,6 +1408,18 @@ contract VerifiableInferenceTest is TestBase {
         return abi.encode(model, inp, keccak256(out), policy, address(g), id, seal);
     }
 
+    /// @dev Digest and `ZkVmWrappedVerifier` evidence for a fixed action (this contract, action 1) that passes the
+    ///      adapter's own checks, so gas and gateway tests reach the gateway call.
+    function _probeDigest() private view returns (bytes32) {
+        return _actionDigest(
+            keccak256("in"), keccak256("out"), InferenceClaims.actionContext(address(this), bytes32(uint256(1)))
+        );
+    }
+
+    function _probeEv(bytes memory seal) private view returns (bytes memory) {
+        return _wrappedEvidence(keccak256("in"), keccak256("out"), address(this), bytes32(uint256(1)), seal);
+    }
+
     function _wrappedNo(bytes32 digest, bytes memory evidence, string memory reason) private view {
         (bool ok, AssuranceClass cls) = zkVerifier.verifyInference(digest, evidence);
         assertTrue(!ok && cls == AssuranceClass.Unverified, reason);
@@ -1169,6 +1447,323 @@ contract VerifiableInferenceTest is TestBase {
             keccak256("m"),
             keccak256("p")
         );
+    }
+
+    // ----- InferenceVerifierRouter (owner-registered routes, scoped to one model each, set once) -----
+
+    address private constant ROUTER_OWNER = address(0x0A0A);
+    bytes32 private constant SASH_MODEL = keccak256("sash-model");
+
+    function _register(InferenceVerifierRouter r, bytes32 model, IInferenceVerifier v) private {
+        vm.prank(ROUTER_OWNER);
+        r.registerRoute(model, v);
+    }
+
+    function _copy(InferenceClaim memory c) private pure returns (InferenceClaim memory) {
+        return InferenceClaim(c.modelCommitment, c.inputCommitment, c.outputCommitment, c.policyCommitment, c.context);
+    }
+
+    /// @notice The router forwards a claim to the route of the claim's own model and reports the union of classes.
+    function test_RouterRoutesByClaimModel() public {
+        NativeFixture memory f = _nativeFixture();
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        assertEq(uint256(r.supportedAssuranceClasses()), 0, "no routes, no classes");
+        assertTrue(
+            r.supportsInterface(0x3479cc03) && r.supportsInterface(0x01ffc9a7) && !r.supportsInterface(0xffffffff),
+            "ERC-165"
+        );
+
+        _register(r, MODEL_ID, f.nv);
+        bytes memory ev = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, f.seal));
+        (bool ok, AssuranceClass cls) = r.verifyInference(f.digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "routed proof verifies");
+        (address v, uint8 m, bool revoked) = r.routeOf(MODEL_ID);
+        assertTrue(v == address(f.nv) && m == uint8(1) << 2 && !revoked, "route recorded");
+
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 5));
+        assertEq(uint256(r.supportedAssuranceClasses()), (1 << 2) | (1 << 5), "union of route classes");
+    }
+
+    /// @notice Negative controls: a weak route registered for another model never vouches for this model's claims.
+    function test_RouterRouteCannotVouchForAnotherModel() public {
+        NativeFixture memory f = _nativeFixture();
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, f.nv);
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 5));
+
+        InferenceClaim memory claim = _nativeClaim(f);
+        for (uint256 i = 0; i < 5; ++i) {
+            InferenceClaim memory t = _copy(claim);
+            if (i == 0) t.modelCommitment = SASH_MODEL; // would select the accept-all route
+            if (i == 1) t.inputCommitment = keccak256("wrong-input");
+            if (i == 2) t.outputCommitment = keccak256("wrong-output");
+            if (i == 3) t.policyCommitment = keccak256("wrong-policy");
+            if (i == 4) t.context = keccak256("wrong-context");
+            (bool okT, AssuranceClass clsT) = r.verifyInference(f.digest, abi.encode(t, bytes("")));
+            assertTrue(!okT && clsT == AssuranceClass.Unverified, "evidence fields must rebuild the digest");
+        }
+
+        (bool okSeal, AssuranceClass clsSeal) =
+            r.verifyInference(f.digest, abi.encode(claim, abi.encode(f.publicValues, f.ctx, hex"4388a21cdeadbeef")));
+        assertTrue(!okSeal && clsSeal == AssuranceClass.Unverified, "the model's own route checks the proof");
+
+        InferenceClaim memory own = _copy(claim);
+        own.modelCommitment = SASH_MODEL;
+        (bool okOwn, AssuranceClass clsOwn) = r.verifyInference(InferenceClaims.hashClaim(own), abi.encode(own, ""));
+        assertTrue(okOwn && clsOwn == AssuranceClass.SignerAttested, "a route vouches for its own model");
+
+        InferenceClaim memory unrouted = _copy(claim);
+        unrouted.modelCommitment = keccak256("unrouted-model");
+        (bool okU, AssuranceClass clsU) =
+            r.verifyInference(InferenceClaims.hashClaim(unrouted), abi.encode(unrouted, ""));
+        assertTrue(!okU && clsU == AssuranceClass.Unverified, "a model without a route fails");
+    }
+
+    /// @notice Routes are set once: no overwrite, and a revoked route stays a tombstone that fails closed.
+    function test_RouterRoutesAreSetOnceAndRevokeFailsClosed() public {
+        NativeFixture memory f = _nativeFixture();
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        AcceptAllVerifier acceptAll = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
+        bytes memory ev = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, f.seal));
+        bytes memory forged = abi.encode(_nativeClaim(f), abi.encode(f.publicValues, f.ctx, hex"4388a21cdeadbeef"));
+
+        _register(r, MODEL_ID, f.nv);
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteExists.selector, MODEL_ID));
+        r.registerRoute(MODEL_ID, acceptAll);
+        (bool ok,) = r.verifyInference(f.digest, forged);
+        assertFalse(ok, "live route was not overwritten");
+
+        vm.prank(ROUTER_OWNER);
+        r.revokeRoute(MODEL_ID);
+        (bool okRevoked, AssuranceClass clsRevoked) = r.verifyInference(f.digest, ev);
+        assertTrue(!okRevoked && clsRevoked == AssuranceClass.Unverified, "revoked route fails closed");
+        (address v,, bool revoked) = r.routeOf(MODEL_ID);
+        assertTrue(v == address(f.nv) && revoked, "tombstone keeps the old verifier on record");
+
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteExists.selector, MODEL_ID));
+        r.registerRoute(MODEL_ID, acceptAll);
+        (ok,) = r.verifyInference(f.digest, forged);
+        assertFalse(ok, "a tombstone is never replaced");
+
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteNotLive.selector, MODEL_ID));
+        r.revokeRoute(MODEL_ID);
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.RouteNotLive.selector, SASH_MODEL));
+        r.revokeRoute(SASH_MODEL);
+    }
+
+    /// @notice Only the owner registers or revokes, and only contracts that pass ERC-165 and mask checks.
+    function test_RouterRegistrationChecks() public {
+        vm.expectRevert(InferenceVerifierRouter.ZeroAddress.selector);
+        new InferenceVerifierRouter(address(0));
+
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        AcceptAllVerifier good = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
+        vm.expectRevert(InferenceVerifierRouter.NotOwner.selector);
+        r.registerRoute(MODEL_ID, good);
+        _register(r, MODEL_ID, good);
+        vm.expectRevert(InferenceVerifierRouter.NotOwner.selector);
+        r.revokeRoute(MODEL_ID);
+
+        vm.prank(ROUTER_OWNER);
+        vm.expectRevert(InferenceVerifierRouter.ZeroModel.selector);
+        r.registerRoute(bytes32(0), good);
+
+        address[8] memory bad = [
+            address(0),
+            address(0xBEEF), // no code
+            address(gateway), // no supportsInterface
+            address(new NotAVerifier()),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 0)),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, 1 | (uint8(1) << 2))),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, (uint8(1) << 2) | (uint8(1) << 6))),
+            address(new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 7)) // no such classes
+        ];
+        for (uint256 i = 0; i < bad.length; ++i) {
+            vm.prank(ROUTER_OWNER);
+            vm.expectRevert(abi.encodeWithSelector(InferenceVerifierRouter.InvalidRouteVerifier.selector, bad[i]));
+            r.registerRoute(SASH_MODEL, IInferenceVerifier(bad[i]));
+        }
+    }
+
+    /// @notice A route that reports a class outside the mask it registered with, or `Unverified`, fails.
+    function test_RouterEnforcesRouteMask() public {
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, new MaliciousUnverifiedAdapter());
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 1));
+
+        bytes32[2] memory models = [MODEL_ID, SASH_MODEL];
+        for (uint256 i = 0; i < 2; ++i) {
+            InferenceClaim memory c = InferenceClaim(models[i], keccak256("in"), keccak256("out"), POLICY_ID, 0);
+            (bool ok, AssuranceClass cls) = r.verifyInference(InferenceClaims.hashClaim(c), abi.encode(c, ""));
+            assertTrue(!ok && cls == AssuranceClass.Unverified, "class outside the registered mask must fail");
+        }
+    }
+
+    /// @notice A starved proof check below the router reverts through it: valid or revert, never invalid.
+    function test_RouterPassesProofGasStarvationThrough() public {
+        bytes32 nm = keccak256("native-model");
+        bytes32 np = keccak256("native-policy");
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
+            new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np
+        );
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, nv);
+        InferenceClaim memory c = InferenceClaim(MODEL_ID, keccak256("in"), keccak256("out"), POLICY_ID, 0);
+        bytes32 digest = InferenceClaims.hashClaim(c);
+        bytes memory ev = abi.encode(
+            c, abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"4388a21c5ea15ea1")
+        );
+
+        (bool ok, AssuranceClass cls) = r.verifyInference{gas: 5_000_000}(digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "enough gas verifies");
+        uint256 starved;
+        for (uint256 g = 600_000; g <= 1_300_000; g += 25_000) {
+            try r.verifyInference{gas: g}(digest, ev) returns (bool okG, AssuranceClass clsG) {
+                assertTrue(okG && clsG == AssuranceClass.WrappedValidityProof, "valid or revert, never invalid");
+            } catch (bytes memory reason) {
+                if (reason.length >= 4 && bytes4(reason) == InsufficientProofGas.selector) ++starved;
+            }
+        }
+        assertGe(starved, 1, "the sub-verifier's InsufficientProofGas reaches the caller");
+    }
+
+    /// @notice The router's `supportedAssuranceClasses()` is the union over all routes, so a consumer's mask check
+    ///         against it can pass for a model whose own route never returns an allowed class. Consumers must check
+    ///         `routeOf(model).assuranceMask`; this test pins down the gap that check closes.
+    function test_RouterUnionMaskIsNotAPerModelCheck() public {
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, new AcceptAllVerifier(AssuranceClass.SignerAttested, uint8(1) << 5));
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2));
+        uint8 allowed = uint8(1) << uint8(AssuranceClass.WrappedValidityProof);
+
+        assertTrue(r.supportedAssuranceClasses() & allowed != 0, "union mask passes the consumer's check");
+        (, uint8 routeMask,) = r.routeOf(MODEL_ID);
+        assertEq(uint256(routeMask & allowed), 0, "the model's own route can never return an allowed class");
+
+        InferenceClaim memory c = InferenceClaim(MODEL_ID, keccak256("in"), keccak256("out"), POLICY_ID, 0);
+        (bool ok, AssuranceClass cls) = r.verifyInference(InferenceClaims.hashClaim(c), abi.encode(c, ""));
+        assertTrue(ok && (uint8(1) << uint8(cls)) & allowed == 0, "verified, but with a class the consumer refuses");
+    }
+
+    /// @notice The demonstration log is pinned to one verifier and never records an `Unverified` result.
+    function test_VerifiedClaimLogRejectsUnverifiedAndIsPinned() public {
+        bytes32 digest = keccak256("claim");
+        AcceptAllVerifier fake = new AcceptAllVerifier(AssuranceClass.Unverified, uint8(1) << 2);
+        VerifiedClaimLog fakeLog = new VerifiedClaimLog(fake);
+        vm.expectRevert(abi.encodeWithSelector(VerifiedClaimLog.ClaimRejected.selector, address(fake), digest));
+        fakeLog.record(digest, "");
+
+        AcceptAllVerifier real = new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2);
+        VerifiedClaimLog log = new VerifiedClaimLog(real);
+        assertEq(address(log.verifier()), address(real), "verifier pinned at deployment");
+        assertEq(uint256(log.record(digest, "")), uint256(AssuranceClass.WrappedValidityProof), "real result recorded");
+
+        vm.expectRevert(VerifiedClaimLog.ZeroVerifier.selector);
+        new VerifiedClaimLog(IInferenceVerifier(address(0)));
+    }
+
+    bytes32 private constant LOG_IN = keccak256("prompt");
+    bytes32 private constant LOG_OUT = keccak256("reply");
+    bytes32 private constant JOB_1 = bytes32(uint256(1));
+
+    /// @dev Deploys an `ActionClaimLog` on the wrapped verifier and a mock proof for its job 1; returns the evidence.
+    function _actionLogWithProof() private returns (ActionClaimLog log, bytes memory ev) {
+        log = new ActionClaimLog(zkVerifier);
+        bytes32 digest = _actionDigest(LOG_IN, LOG_OUT, InferenceClaims.actionContext(address(log), JOB_1));
+        assertEq(log.claimDigestFor(JOB_1, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID), digest, "digest uses log context");
+        bytes memory seal = abi.encodePacked(PROOF_SELECTOR, bytes4(0xa110a110));
+        gateway.allow(GUEST_VKEY, abi.encode(digest), seal);
+        ev = _wrappedEvidence(LOG_IN, LOG_OUT, address(log), JOB_1, seal);
+    }
+
+    function _expectLogRejects(ActionClaimLog log, bytes32 job, bytes memory ev) private {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ActionClaimLog.ClaimRejected.selector,
+                job,
+                log.claimDigestFor(job, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID)
+            )
+        );
+        log.record(job, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID, ev);
+    }
+
+    /// @notice The action-bound demonstration log uses `actionContext(log, actionId)`, records its own action once,
+    ///         and rejects a replay of that action.
+    function test_ActionClaimLogRecordsOwnActionOnce() public {
+        (ActionClaimLog log, bytes memory ev) = _actionLogWithProof();
+        assertEq(log.contextOf(JOB_1), InferenceClaims.actionContext(address(log), JOB_1), "log context");
+        assertEq(
+            uint256(log.record(JOB_1, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID, ev)),
+            uint256(AssuranceClass.WrappedValidityProof),
+            "own action verifies"
+        );
+        assertTrue(log.recorded(JOB_1), "action marked recorded");
+        vm.expectRevert(abi.encodeWithSelector(ActionClaimLog.ActionAlreadyRecorded.selector, JOB_1));
+        log.record(JOB_1, MODEL_ID, LOG_IN, LOG_OUT, POLICY_ID, ev);
+    }
+
+    /// @notice Negative controls: a proof for job 1 of one log records neither as job 2 nor in another log.
+    function test_ActionClaimLogRejectsOtherActionOrConsumer() public {
+        (ActionClaimLog log, bytes memory ev) = _actionLogWithProof();
+        bytes32 job2 = bytes32(uint256(2));
+        (,,,,,, bytes memory seal) = abi.decode(ev, (bytes32, bytes32, bytes32, bytes32, address, bytes32, bytes));
+        _expectLogRejects(log, job2, _wrappedEvidence(LOG_IN, LOG_OUT, address(log), job2, seal));
+        _expectLogRejects(log, job2, ev);
+        _expectLogRejects(new ActionClaimLog(zkVerifier), JOB_1, ev);
+    }
+
+    /// @notice Negative controls: an `Unverified` result never records, and the verifier cannot be zero.
+    function test_ActionClaimLogRejectsUnverifiedAndZeroVerifier() public {
+        _expectLogRejects(
+            new ActionClaimLog(new AcceptAllVerifier(AssuranceClass.Unverified, uint8(1) << 2)), JOB_1, ""
+        );
+        vm.expectRevert(ActionClaimLog.ZeroVerifier.selector);
+        new ActionClaimLog(IInferenceVerifier(address(0)));
+    }
+
+    /// @notice A third-party gate pinned to the router settles an action through the route for its model.
+    function test_RouterAsGateVerifier() public {
+        InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
+        _register(r, MODEL_ID, zkVerifier);
+        _register(r, SASH_MODEL, new AcceptAllVerifier(AssuranceClass.WrappedValidityProof, uint8(1) << 2));
+        ReferenceWithdrawalGate g = new ReferenceWithdrawalGate{value: 10 ether}(
+            bridge,
+            council,
+            7 days,
+            1 days,
+            7 days,
+            ReferenceWithdrawalGate.GateConfig({
+                verifier: address(r),
+                modelCommitment: MODEL_ID,
+                policyCommitment: POLICY_ID,
+                allowedAssuranceMask: uint8(1) << uint8(AssuranceClass.WrappedValidityProof),
+                gracePeriod: 1 hours
+            })
+        );
+
+        vm.prank(bridge);
+        bytes32 id = g.queueWithdrawal(user, 2 ether);
+        (,, bytes32 input,) = g.getActionState(id);
+        bytes memory out = hex"01";
+        InferenceClaim memory claim =
+            InferenceClaim(MODEL_ID, input, keccak256(out), POLICY_ID, InferenceClaims.actionContext(address(g), id));
+        bytes32 digest = g.claimDigestOf(id, out);
+        assertEq(digest, InferenceClaims.hashClaim(claim), "gate and router agree on the claim");
+
+        InferenceClaim memory relabelled = _copy(claim);
+        relabelled.modelCommitment = SASH_MODEL;
+        vm.expectRevert(abi.encodeWithSelector(IInferenceActionGate.InvalidInferenceVerification.selector, digest));
+        g.settleAction(id, out, abi.encode(relabelled, bytes("")));
+
+        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a21c5ea15ea1");
+        uint256 before = user.balance;
+        bytes memory sub = _zkEv(g, id, out, hex"4388a21c5ea15ea1");
+        g.settleAction(id, out, abi.encode(claim, sub));
+        assertEq(user.balance, before + 2 ether, "routed proof releases the withdrawal");
     }
 
     /// @notice ERC-8551 gate rules 2 to 4: unknown actions report `None` and revert `ActionNotFound`; the proof window

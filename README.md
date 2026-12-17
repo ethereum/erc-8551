@@ -63,9 +63,9 @@ Expected output from `make check` (format check, build, unit + negative-control 
 
 ```text
 Compiler run successful!
-Ran 2 test suites: 30 tests passed, 0 failed, 0 skipped (30 total tests)
+Ran 2 test suites: 46 tests passed, 0 failed, 0 skipped (46 total tests)
 python3 scripts/check_hygiene.py
-Hygiene check passed across 29 file(s).
+Hygiene check passed across 33 file(s).
 ```
 
 ## How it works
@@ -77,7 +77,7 @@ Full normative rules live in [ERC-8551 (ethereum/ERCs#2340)](https://github.com/
 3. Synchronous `STATICCALL` core paired with `IAsyncInferenceVerifier`. Succinct SNARKs and signatures verify in one transaction through `IInferenceVerifier` (`0x3479cc03`). Multi-megabyte sumcheck/GKR proofs, EIP-4844 blob-backed fraud-proof assertions, and SHARP/STWO-style Merkle batch aggregators stage settlement across transactions on `IAsyncInferenceVerifier` (`0x5f497785`) and expose finalised claims through the exact same `verifyInference` call (`SLOAD` on empty `evidence` or `416`-byte ABI-encoded Merkle witnesses for `1,024`-claim batches).
 4. Proof-gated action safety (`IInferenceActionGate`). Offchain GPU provers take seconds to hours and can stall or censor specific transactions. `IInferenceActionGate` (`0x3aa454ab`) and [`ReferenceWithdrawalGate.sol`](src/reference/ReferenceWithdrawalGate.sol) enforce five stateful invariants (`S1` to `S5`): snapshot canonical inputs and reserve vault liabilities (`reservedBalance`) at queue time; accept permissionless proof settlement keyed on `actionId` or `claimDigest` (never malleable proof bytes) before `deadline`; provide a permissionless `triggerFallback` transition after `deadline` preserving at least `minReviewPeriod`; and enforce `configDelay > 0` with per-action `configEpoch` isolation so governance updates cannot swap models or verifiers mid-flight.
 
-Provers whose guest commits its own public values (prompt and reply hashes, a native model hash) rather than `claimDigest` use [`NativeValuesZkVmVerifier`](src/reference/NativeValuesZkVmVerifier.sol), which follows ERC-8551 `IInferenceVerifier` rule 4: it verifies the proof against the native values, checks the native model and policy against pinned values, rebuilds `claimDigest`, and fails unless it equals the caller's digest. [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) maps every MUST and SHOULD of the draft to a test.
+Provers whose guest commits its own public values (prompt and reply hashes, a native model hash) rather than `claimDigest` use [`NativeValuesZkVmVerifier`](src/reference/NativeValuesZkVmVerifier.sol), which follows ERC-8551 `IInferenceVerifier` rule 4: it verifies the proof against the native values, checks the native model and policy against pinned values, rebuilds `claimDigest`, and fails unless it equals the caller's digest. [`InferenceVerifierRouter`](src/reference/InferenceVerifierRouter.sol) puts several provers behind one verifier address: it rebuilds `claimDigest` from the claim fields in `evidence` and forwards to the sub-verifier the owner registered for that claim's `modelCommitment`. Routes are set once and a revoked route fails closed, so the owner can stop a model's claims from verifying but cannot make a claim pass through another model's route. [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) maps every MUST and SHOULD of the draft to a test.
 
 ## Proof-size and gas bounds
 
@@ -116,10 +116,11 @@ An accepted `InferenceClaim` is an execution integrity binding, not an AI safety
 | Path | Contents |
 | --- | --- |
 | [`src/VerifiableInference.sol`](src/VerifiableInference.sol) | Normative Solidity `^0.8.20` enums, `InferenceClaim`, `InferenceClaims` library, and ERC-165 interfaces |
-| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier` (action-bound claims: the proof binds `actionContext`), `NativeValuesZkVmVerifier` (rule 4 native public values, content-addressed claims with `context == 0`), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
+| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier` (action-bound claims: the proof binds `actionContext`), `NativeValuesZkVmVerifier` (rule 4 native public values, content-addressed claims with `context == 0`), `InferenceVerifierRouter` (one address, one route per model), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
 | [`test/`](test/) | Offline Foundry unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) suites |
 | [`docs/assets/viag-architecture.svg`](docs/assets/viag-architecture.svg) | Architecture diagram of claim hashing, verifier interfaces, and action gating |
 | [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | ERC-8551 MUST and SHOULD traceability matrix to tests |
+| [`docs/EXTENDING_PROOF_SYSTEMS.md`](docs/EXTENDING_PROOF_SYSTEMS.md) | How to add inner provers and alternative proving systems through backend adapters, without changing deployed contracts |
 | [`docs/CONTEXT_BINDING.md`](docs/CONTEXT_BINDING.md) | Mermaid diagrams of how the zkVM verifiers bind `context`, and why a copied proof fails for another job |
 | [`docs/SOUNDNESS_DESCRIPTOR.md`](docs/SOUNDNESS_DESCRIPTOR.md) | Soundness descriptor format published with each verifier deployment (`IInferenceVerifier` rule 5) |
 | [`scripts/check_hygiene.py`](scripts/check_hygiene.py) | Deterministic check for dashes, smart quotes, banned phrases, and relative links |
