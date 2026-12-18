@@ -4,6 +4,8 @@ ERC-8551 `IInferenceVerifier` rule 5: a verifier SHOULD publish, with its deploy
 
 Each deployment of a reference verifier records one JSON object per verifier address in `deployments/<chainId>.json`, next to its address and deployment transaction.
 
+The file also records `sourceCommit`: the git tag and commit on `main` that every contract in it was built from. That commit's `foundry.toml` holds the compiler settings, so anyone can rebuild there and compare the bytecode, or compare it with the source verified on Etherscan.
+
 ## Fields
 
 | Field | Type | Meaning |
