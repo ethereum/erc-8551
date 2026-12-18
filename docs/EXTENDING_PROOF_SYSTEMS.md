@@ -1,92 +1,114 @@
 # Extending to other proof systems
 
-The reference zkVM verifiers ([`NativeValuesZkVmVerifier`](../src/reference/NativeValuesZkVmVerifier.sol) and [`ZkVmWrappedVerifier`](../src/reference/ZkVmWrappedVerifier.sol)) reach a proof system through one call only:
+The reference zkVM verifiers ([`NativeValuesZkVmVerifier`](../src/reference/NativeValuesZkVmVerifier.sol) and [`ZkVmWrappedVerifier`](../src/reference/ZkVmWrappedVerifier.sol)) hold no proving-system logic. They reach a proof system through one interface, [`IProofBackend`](../src/reference/IProofBackend.sol):
 
 ```solidity
-interface IZkVmVerifierGateway {
-    function verifyProof(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes) external view;
+interface IProofBackend {
+    function verify(bytes32 programId, bytes calldata publicValues, bytes calldata proof) external view;
+    function maxVerifyGas() external view returns (uint256);
 }
 ```
 
-SP1's Groth16 verifier implements this call as it is, so today the verifiers call it directly. This document describes how to add other inner provers and other zkVMs without changing any deployed contract.
+Every proving system is reached through one backend adapter per vendor verifier version. SP1 is no exception: [`Sp1Backend`](../src/reference/backends/Sp1Backend.sol) is its adapter, and no proving system is called directly. This document describes how to add inner provers and proving systems without changing any deployed contract.
 
-Status: a design, not built. Nothing beyond SP1 exists in this repository. The verifier call shapes below are common patterns, not any one vendor's specification; confirm the exact function, failure behaviour and public-values format against the release you deploy.
+Status: `Sp1Backend` is built and checked against real SP1 Groth16 proofs on a Sepolia fork ([`test-fork/`](../test-fork/README.md)). For RISC Zero and Jolt, [`test/ProofBackendShapes.t.sol`](../test/ProofBackendShapes.t.sol) holds test-only adapters around mock verifiers with each system's call shape. They show that both fit `IProofBackend` with no change to the verifiers: RISC Zero as its 3.2.0 verifier exists today, Jolt if a future EVM verifier takes a similar shape. They are not implementations.
 
 ## Principle: add contracts, never change deployed ones
 
 Every contract here is immutable: there are no proxies and no setters for pins. Extending the setup therefore means deploying new contracts next to the existing ones and pointing something at them:
 
 - a new verifier for a new model commitment, registered as a new route in [`InferenceVerifierRouter`](../src/reference/InferenceVerifierRouter.sol), or pinned directly by a consumer;
-- for a new zkVM, one new backend adapter that the new verifier calls instead of SP1.
+- for a new proving system or a new vendor verifier version, one new backend adapter that the new verifier pins.
 
-Deployed verifiers, their routes and the consumers using them keep working unchanged. The verifier source code also stays the same, so every new deployment reuses the reviewed code.
+Deployed verifiers, adapters, routes and the consumers using them keep working unchanged. The verifier source code also stays the same for every proving system, so every new deployment reuses the reviewed code.
+
+## The interface
+
+| Part | Why it has this shape |
+| --- | --- |
+| `bytes32 programId` | Fits an SP1 program key and a RISC Zero image ID directly. Where a verifier needs more than a 32-byte identifier, the adapter defines `programId` as a hash of it and binds it: Jolt's verifier needs the full preprocessing object, and its own digest is SHA3-256, which the EVM has no precompile for, so a Jolt-like adapter takes the object in `proof` and requires `keccak256(object) == programId`. Anything else a vendor verifier needs is an adapter immutable, or travels inside `proof` in the same way. |
+| `bytes publicValues` | The exact public output bytes. An adapter can hash bytes (RISC Zero takes `sha256(journal)`), but cannot recover bytes from a digest, so bytes are the more general shape. |
+| `bytes proof` | Opaque to the verifiers. The adapter defines its layout, including any version selector. |
+| Revert on an invalid proof | The verifiers treat a call that returns as valid and a call that reverts as invalid. An adapter around a vendor verifier that returns `bool` reverts on `false`. |
+| `maxVerifyGas()` | The adapter declares the gas a check needs. A verifier reads it once at deployment, stores it as `proofGasLimit`, and forwards at most that much. The verifiers accept any value from 1 to `type(uint64).max`; the bound only keeps the gas arithmetic away from overflow and is not sized for any proving system. |
 
 ## Which extension needs what
 
 | What is new | New Solidity | New deployments |
 | --- | --- | --- |
-| A new inner prover (for example another inference prover) wrapped in SP1 | None | Verifier, route |
+| A new inner prover (for example another inference prover) run inside a zkVM that has an adapter | None | Verifier, route |
 | A new model or policy for an existing prover | None | Verifier, route |
-| An alternative proving system (another zkVM) | One backend adapter per zkVM verifier version | Adapter (shared by all its models), verifier per model, route |
-| A prover with its own on-chain verifier, no zkVM | A new `IInferenceVerifier` contract | That contract, route |
+| A new version of a vendor verifier (for example after a security fix) | None if the adapter contract fits it | Adapter, verifier per model, route (see "Model commitments, routes and proving systems") |
+| A new proving system with an on-chain verifier | One adapter contract | Adapter (shared by all its models), verifier per model, route |
+| A prover with its own on-chain verifier for the claim, no zkVM | A new `IInferenceVerifier` contract | That contract, route |
 
-## Adding an inner prover on SP1 (no new Solidity)
+## Adding an inner prover (no new Solidity)
 
-1. Write an SP1 guest program that runs the inner prover's verifier and publishes either the four native values `abi.encode(model, policy, input, output)` (for `NativeValuesZkVmVerifier`) or `abi.encode(claimDigest)` with a context input (for `ZkVmWrappedVerifier`). The FlashProve proofs in [`test-fork/`](../test-fork/README.md) come from such a program, derived from [Lucid Computing's Sekisho wrapper](https://github.com/Lucid-Computing/sekisho/tree/main/wrapper).
-2. Build it reproducibly and record the program key.
-3. Define the commitments. The recommended model commitment is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment, pinnedFilesHash))`. `systemId` names the inner prover and its version, so the same weights proved by two provers give two model commitments and two routes.
-4. Deploy `NativeValuesZkVmVerifier(sp1Verifier, programKey, selector, modelCommitment, policyCommitment, nativeModel, nativePolicy)` or `ZkVmWrappedVerifier(sp1Verifier, programKey, selector)`. Pin one SP1 verifier version directly, never SP1's gateway (it routes by the proof's first 4 bytes and its owner can add routes).
+1. Write a guest program for a proving system that has an adapter. The guest runs the inner prover's verifier and publishes either the four native values `abi.encode(model, policy, input, output)` (for `NativeValuesZkVmVerifier`) or `abi.encode(claimDigest)` with a context input (for `ZkVmWrappedVerifier`). The FlashProve proofs in [`test-fork/`](../test-fork/README.md) come from such a program for SP1, derived from [Lucid Computing's Sekisho wrapper](https://github.com/Lucid-Computing/sekisho/tree/main/wrapper).
+2. Build it reproducibly and record the program identifier the vendor verifier expects (program key, image ID or preprocessing digest).
+3. Define the commitments. The recommended model commitment is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment, pinnedFilesHash))`. `systemId` names the inner prover and its version, and `innerVerifierCommitment` covers the inner verifier as built for one proving system (for D1 it includes the SP1 program key of `cpv.elf`).
+4. Deploy `NativeValuesZkVmVerifier(backend, programId, modelCommitment, policyCommitment, nativeModel, nativePolicy)` or `ZkVmWrappedVerifier(backend, programId)`, with the existing adapter of that proving system as `backend`.
 5. Register the route: `registerRoute(modelCommitment, verifier)` on a router whose owner you trust, or have consumers pin the verifier directly.
 6. Publish a soundness descriptor ([`docs/SOUNDNESS_DESCRIPTOR.md`](SOUNDNESS_DESCRIPTOR.md)) and add Sepolia fork tests with a real proof, as in [`test-fork/`](../test-fork/README.md).
 
-## Adding a zkVM through a backend adapter
+## Adding a proving system through an adapter
 
-A backend adapter is a small contract that implements `IZkVmVerifierGateway` and translates the call into the vendor verifier's own function. The verifiers above are then deployed unchanged, with the adapter's address where the SP1 verifier's address went.
+An adapter is a small contract that implements `IProofBackend` and translates the call into the vendor verifier's own function. The verifiers are then deployed unchanged, with the adapter as `backend`.
 
 ### What every adapter must guarantee
 
-The verifiers rely on `callZkVmGateway` (in `ZkVmWrappedVerifier.sol`), which treats a call that returns as "valid" and a call that reverts as "invalid". An adapter must therefore:
-
 1. **Revert on every invalid proof.** If the vendor verifier returns `false` instead of reverting, the adapter reverts on `false`.
-2. **Be immutable and pinned to one vendor verifier version.** Never point it at a vendor's version router or at a contract an owner can change. If a vendor only offers a pausable wrapper, state the pause owner in the soundness descriptor.
-3. **Be a `view` call with no state.** The verifiers call it with `staticcall`.
-4. **Stay within the gas cap.** Verifiers forward at most `ZKVM_PROOF_GAS_LIMIT` (1,000,000 gas) to the backend and revert with `InsufficientProofGas` when a failed call may have been starved. For scale: one valid SP1 v6.1.0 Groth16 check of the D1 proof used 233,337 gas through `NativeValuesZkVmVerifier` (`test_FlippedProofGasIsCapped`, Sepolia fork at block 12317755, forge 1.10.1, proof made on 16 December 2026).
-5. **Keep a 4-byte version selector at the start of the proof.** The verifiers require a non-zero `proofSelector` and reject proofs whose first 4 bytes differ. If the vendor's proofs carry their own version selector, keep it. If they do not, the adapter defines a fixed 4-byte tag, checks it and strips it before calling the vendor verifier.
-6. **Check any extra pins itself.** Values the vendor verifier needs besides the program key (for example a VM configuration commitment) are adapter immutables, set at deployment.
+2. **Pin one vendor verifier version directly.** Call the version-specific verifier contract (for SP1, `SP1VerifierGroth16` v6.1.0 at its own address; for RISC Zero, `RiscZeroGroth16Verifier` 3.2.0), never the vendor's version router. A router picks the version from bytes in the proof, and its owner can add or remove versions. If a vendor only offers an owner-pausable wrapper, state the pause owner in the soundness descriptor.
+3. **Pin the version selector, if the vendor has one.** SP1 and RISC Zero proofs start with a 4-byte selector of the verifier version. The adapter pins it, rejects proofs with another selector, and checks at deployment that it matches the vendor verifier (`Sp1Backend` reads `VERIFIER_HASH()`), so the adapter cannot be pointed at a router. A vendor without a selector needs no tag: the pinned address already fixes the version.
+4. **Be immutable, stateless and `view`.** The verifiers call it with `staticcall`.
+5. **Declare an honest `maxVerifyGas()`.** Measure a valid check through the adapter and leave a margin. A malformed proof can consume all of it, which is the most a caller then pays. For scale: one valid SP1 v6.1.0 Groth16 check of the D1 proof uses 237,595 gas through `NativeValuesZkVmVerifier` and `Sp1Backend` (`test_FlippedProofGasIsCapped`, Sepolia fork at block 12317755, forge 1.10.1), and `Sp1Backend` declares 1,000,000.
+6. **Check any extra pins itself.** Values the vendor verifier needs besides the program identifier (for example a VM configuration commitment, or a Jolt preprocessing object) are adapter immutables, or travel in `proof` and are checked against `programId` by the adapter.
 
 ### Steps
 
-1. Port the guest program to the zkVM, publishing the same layout as above. Record the program identifier the proving system's on-chain verifier expects (a program key, image ID or executable commitment).
-2. Write the adapter test first: a mock vendor verifier, plus the checklist in "Tests every adapter needs" below.
+1. Port the guest program to the proving system, publishing the same layout as above.
+2. Write the adapter test first: a mock vendor verifier, plus the checklist in "Tests every adapter needs" below. [`test/ProofBackendShapes.t.sol`](../test/ProofBackendShapes.t.sol) has worked examples for RISC Zero's and a Jolt-like shape.
 3. Deploy the adapter once per vendor verifier version. Several verifiers (one per model) can share it.
-4. Deploy the verifiers with the adapter as their backend, then register routes or let consumers pin them, as in the SP1 steps.
-5. Add a `backend` section to the soundness descriptor: proof system and version, vendor verifier address, adapter address, trusted setup, and any pause owner.
+4. Deploy the verifiers with the adapter as their backend, then register routes or let consumers pin them.
+5. Add a `backend` section to the soundness descriptor: adapter address, proof system and version, vendor verifier address, selector if any, declared gas limit, trusted setup, and any pause owner.
 6. Add Sepolia fork tests against the real vendor verifier with a real proof, including negative controls.
 
 ### Common verifier shapes
 
-Alternative proving systems expose on-chain verifiers in a few recurring shapes. The adapter's job is only to map `verifyProof(programKey, publicValues, proof)` onto one of them.
-
-| Shape of the vendor verifier | Adapter mapping | Points to check |
+| Shape of the vendor verifier | Adapter mapping | Example |
 | --- | --- | --- |
-| Same call as SP1: program key, public values, proof | None needed; pin the vendor verifier directly | It reverts on an invalid proof |
-| Takes a hash of the public values instead of the bytes, for example `verify(proof, programId, sha256(publicValues))` | Hash the public values with the same hash function, reorder the arguments | The hash function and encoding match what the guest commits; a leading version selector in the proof is kept, so the `proofSelector` pin applies |
-| Takes an extra commitment besides the program, for example a VM or circuit configuration commitment | Pin the extra commitment as an adapter immutable; use the program commitment as the program key | Both commitments are canonical field elements (below the field modulus) before the call; the public-values length and layout the verifier expects |
-| Returns `bool` instead of reverting | Revert when it returns `false` | Guarantee 1 above |
-| Has no version selector in the proof | Define a fixed 4-byte tag, check it and strip it | Guarantee 5 above |
+| Program key, public value bytes, proof; reverts on failure; proof starts with a version selector | Check the selector, pass the arguments through | SP1 (`Sp1Backend`) |
+| Proof first, program identifier, a hash of the public values; reverts on failure; selector in the proof | Check the selector, compute `sha256(publicValues)`, reorder the arguments | RISC Zero 3.2.0: `verify(bytes seal, bytes32 imageId, bytes32 journalDigest)` (`RiscZeroShapeBackend` in the shape tests) |
+| Takes extra data besides the program identifier, returns `bool`, reports a failure flag | Carry the extra data in `proof`, require its hash to equal `programId`, fix the failure flag to "no failure", revert on `false` | A Jolt-like verifier, if a future one takes this shape (`JoltShapeBackend` in the shape tests) |
+| Takes an extra commitment, for example a VM configuration | Pin it as an adapter immutable | Configured zkVMs |
 
 For any vendor:
 
-- Pin one verifier version directly. Avoid the vendor's version router (it picks the version from bytes in the proof, and its owner can add versions) and, unless declared in the soundness descriptor, any owner-pausable wrapper.
-- Read the vendor's security advisories before choosing a version. Input-validation bugs in on-chain verifiers (for example missing range checks on commitments) have been reported for production verifiers; use a fixed release and repeat the checks in the adapter where they are cheap.
+- Read the vendor's security advisories before choosing a version. RISC Zero published GHSA-mm6c-35cm-g4x2 (11 November 2026, verifiers 3.0.0 and earlier accept a chosen invalid claim) and GHSA-q269-jqj2-29mg (15 December 2026, verifiers 3.1.0 and earlier accept forged receipts). In both, the circuits were broken and the Solidity was correct, so only moving to a fixed version helps (see "Retiring a backend").
 - Measure gas per check and proving time on your own hardware before relying on them.
 
-## Model commitments, routes and zkVMs
+### Status of RISC Zero and Jolt (18 December 2026)
 
-A router holds one route per `modelCommitment`. Two cases follow:
+- **RISC Zero** has a production on-chain Groth16 verifier (risc0-ethereum v3.2.0, `0x1C41Bfb0C782a517B68ac7aD6e737aFE3f85d7d3` on Sepolia and mainnet, selector `0x2f34b762`). It fits the second shape above. One `verify` call costs 226,024 gas in the risc0-ethereum v3.2.0 `RiscZeroGroth16Verifier` test suite (`forge test --gas-report`, call body only, without the 21,000 base cost or calldata). Pin 3.2.0 or later only.
+- **Jolt** (a16z) has no Solidity verifier. An early partial `jolt-evm-verifier` package was deleted in July 2025, and the 2026 wrapper and Solidity verifier pull requests (#1837, #1887, #1888, #1890, #1893) were closed unmerged. The project calls itself alpha (v0.3.0-alpha). Until a16z ships an EVM verifier, Jolt-proved inference can only reach Ethereum as an inner prover: the Jolt verifier runs inside a guest of a proving system that has an adapter, with no new Solidity. Such a guest must require the Jolt panic flag to be `false` (a16z/jolt issue #1379).
 
-- **A new inner prover** has its own `systemId`, so its model commitment differs from every existing one and its route never collides with an existing route.
-- **The same inner prover wrapped by two zkVMs** (for example FlashProve through SP1 and through an alternative proving system) gives the same model commitment, because the commitment names the inner prover, not the outer zkVM. One router can then hold only one of them. Use a second router, or include the outer zkVM's program identifier in `innerVerifierCommitment` for the new deployment.
+## Retiring a backend
+
+Adapters are immutable, so a vendor verifier with a soundness bug cannot be patched in place. It is retired instead, with the same steps for every proving system:
+
+1. Router consumers: the router owner calls `revokeRoute(modelCommitment)` for each model that uses the adapter. The route fails closed for good.
+2. Consumers that pin a verifier directly move to a new verifier through their own timelocked config change. They stay exposed until the change activates, so the soundness descriptor states this.
+3. A new adapter for the fixed vendor version, and new verifiers on it, take over (see the next section for how they get a route).
+
+## Model commitments, routes and proving systems
+
+The consumer picks the proving system. It does so by pinning a model commitment, and through a router, the route for that commitment fixes one verifier and one adapter.
+
+The recommended model commitment names the inner verifier as built for one proving system, because `innerVerifierCommitment` covers that build. For D1 it is `keccak256(abi.encodePacked(cpv.elf SP1 program key, FlashProve build hash))` (`deployments/11155111.json`). So:
+
+- **A new inner prover** has its own `systemId`, so its model commitment and route never collide with an existing one.
+- **The same inner prover on another proving system** is a new build with a new program identifier, so it gets a new `innerVerifierCommitment`, a new model commitment and a new route. A consumer moves to it by changing its pinned model commitment, through its own config delay. One router can hold both, one route each.
+- **A new vendor verifier version for the same guest program** keeps the program identifier when the vendor keeps it across versions, and with it the model commitment. Routes are set once and a revoked route never comes back, so the new adapter and verifier cannot take over that model's route on the same router. Either deploy a new router, or include the outer program and the vendor verifier version in `innerVerifierCommitment` when defining a model, so a version change yields a new model commitment.
 
 The same rule separates content-only and action-bound routes for one model: they need separate routers ([`script/DeployActionBoundD1.s.sol`](../script/DeployActionBoundD1.s.sol) deploys its own).
 
@@ -96,20 +118,20 @@ Each binding needs a negative control (hard rule 1 in [AGENTS.md](../AGENTS.md))
 
 | Case | Expected |
 | --- | --- |
-| Valid proof, pinned program key and public values | Verifier returns `(true, WrappedValidityProof)` |
-| One flipped proof byte | Fails, within the gas cap |
-| Other program key | Fails |
+| Valid proof, pinned program and public values | Verifier returns `(true, WrappedValidityProof)` |
+| One flipped proof byte | Fails, within the declared gas limit |
+| Other program identifier | Fails |
 | Changed public values | Fails |
-| Other or missing version selector (or adapter tag) | Fails |
-| Extra pins (for example `appVmCommit`) changed | Fails |
+| Other or missing version selector (if the vendor has one) | Fails |
+| Adapter pointed at a vendor router or a verifier of another version | Deployment reverts |
+| Extra pins changed | Fails |
 | Vendor verifier that returns `false` instead of reverting (mock) | Fails |
-| Caller gas too low for the cap | Reverts with `InsufficientProofGas`, never `(false, Unverified)` |
+| Caller gas too low for the declared limit | Reverts with `InsufficientProofGas`, never `(false, Unverified)` |
 
 For each check the adapter adds, remove it and confirm that the matching test fails.
 
 ## What stays unchanged
 
 - The ERC-8551 interfaces in [`src/VerifiableInference.sol`](../src/VerifiableInference.sol).
-- `NativeValuesZkVmVerifier`, `ZkVmWrappedVerifier` and `InferenceVerifierRouter`: source, bytecode and every deployed instance.
-- The SP1 path, which needs no adapter.
-- Existing consumers. A consumer accepts a new prover or zkVM only after its admin adds the new model commitment or verifier to its own configuration.
+- `NativeValuesZkVmVerifier`, `ZkVmWrappedVerifier`, `IProofBackend` and `InferenceVerifierRouter`: source, bytecode and every deployed instance.
+- Existing adapters and consumers. A consumer accepts a new prover or proving system only after its admin adds the new model commitment or verifier to its own configuration.

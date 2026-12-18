@@ -13,8 +13,8 @@ Each deployment of a reference verifier records one JSON object per verifier add
 | `assuranceClass` | string | Class the verifier reports on success, for example `WrappedValidityProof` |
 | `systemId` | string | Inner proving system and version, for example `zkvm-inference@b428baf` |
 | `innerVerifierCommitment` | bytes32 or string | Commit or hash of the inner verifier or guest program source |
-| `outerProgramVKey` | bytes32 | Verification key pinned in the contract (`programVKey` or `guestProgramVKey`) |
-| `outerVerifier` | object | Address of the outer proof verifier (`verifier` when called directly, recommended; `gateway` when called through a router, with the router's owner or `none`), proof system (for example `SP1 Groth16 BN254`), version, and the 4-byte `proofSelector` pinned in the contract (never zero: the constructor rejects it) |
+| `outerProgramVKey` | bytes32 | Program identifier pinned in the verifier (`programId`): an SP1 program key, a RISC Zero image ID, or another proving system's equivalent |
+| `backend` | object | The `IProofBackend` adapter the verifier pins: its address and contract, the gas limit it declares (`maxVerifyGas`), and the vendor verifier it calls (`verifier`, pinned directly; never a vendor router), with proof system (for example `SP1 Groth16 BN254`), version, the 4-byte proof selector the adapter pins if the vendor has one, and any pause owner |
 | `trustedSetup` | string | Ceremony or setup the outer and inner proofs rely on, or `none` |
 | `statedSoundness` | string | Soundness the inner system states, with its source, or `none stated` |
 | `modelCommitment` | object | The pinned value and the preimage fields (`systemId`, `innerVerifierCommitment`, `nativeModelCommitment`, `pinnedFilesHash`) with the list of pinned files |
@@ -32,7 +32,16 @@ Each deployment of a reference verifier records one JSON object per verifier add
   "systemId": "zkvm-inference@b428baf",
   "innerVerifierCommitment": "b428baf966918c88d967ab99ba1d1b359343deef",
   "outerProgramVKey": "0x...",
-  "outerVerifier": { "verifier": "0x...", "proofSystem": "<for example SP1 Groth16 BN254>", "version": "<pinned version>", "proofSelector": "0x..." },
+  "backend": {
+    "address": "0x...",
+    "contract": "<for example Sp1Backend>",
+    "maxVerifyGas": 1000000,
+    "verifier": "0x...",
+    "proofSystem": "<for example SP1 Groth16 BN254>",
+    "version": "<pinned version>",
+    "proofSelector": "0x...",
+    "pauseOwner": "none"
+  },
   "trustedSetup": "<ceremony or setup, or none>",
   "statedSoundness": "<soundness the inner and outer systems state, with source, or none stated>",
   "modelCommitment": {

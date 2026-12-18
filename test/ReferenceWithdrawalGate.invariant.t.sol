@@ -2,12 +2,13 @@
 pragma solidity ^0.8.20;
 
 import {AssuranceClass, ActionStatus, IInferenceActionGate} from "../src/VerifiableInference.sol";
-import {IZkVmVerifierGateway, ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {IProofBackend} from "../src/reference/IProofBackend.sol";
+import {ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
 import {Eip712SignerVerifier} from "../src/reference/Eip712SignerVerifier.sol";
 import {ReferenceWithdrawalGate} from "../src/reference/ReferenceWithdrawalGate.sol";
 import {TestBase} from "./utils/TestBase.sol";
 
-contract InvariantMockZkGateway is IZkVmVerifierGateway {
+contract InvariantMockProofBackend is IProofBackend {
     mapping(bytes32 => bool) public accepted;
 
     error InvalidSeal();
@@ -16,8 +17,8 @@ contract InvariantMockZkGateway is IZkVmVerifierGateway {
         accepted[keccak256(abi.encode(vkey, publicValues, seal))] = true;
     }
 
-    /// @inheritdoc IZkVmVerifierGateway
-    function verifyProof(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes)
+    /// @inheritdoc IProofBackend
+    function verify(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes)
         external
         view
         override
@@ -26,6 +27,11 @@ contract InvariantMockZkGateway is IZkVmVerifierGateway {
         if (!accepted[keccak256(abi.encode(programVKey, publicValues, coreSeal))]) {
             revert InvalidSeal();
         }
+    }
+
+    /// @inheritdoc IProofBackend
+    function maxVerifyGas() external pure override returns (uint256) {
+        return 1_000_000;
     }
 }
 
@@ -38,7 +44,7 @@ contract WithdrawalGateHandler is TestBase {
     uint256 internal constant SIGNER_PK = 0xBEEF1234;
 
     ReferenceWithdrawalGate public immutable gate;
-    InvariantMockZkGateway public immutable gateway;
+    InvariantMockProofBackend public immutable gateway;
     ZkVmWrappedVerifier public immutable zkVerifier;
     Eip712SignerVerifier public immutable signerVerifier;
 
@@ -65,7 +71,7 @@ contract WithdrawalGateHandler is TestBase {
 
     constructor(
         ReferenceWithdrawalGate gate_,
-        InvariantMockZkGateway gateway_,
+        InvariantMockProofBackend gateway_,
         ZkVmWrappedVerifier zkVerifier_,
         Eip712SignerVerifier signerVerifier_,
         address bridge_,
@@ -287,7 +293,6 @@ contract ReferenceWithdrawalGateInvariantTest is TestBase {
     bytes32 private constant INITIAL_MODEL = keccak256("initial-model-v1");
     bytes32 private constant INITIAL_POLICY = keccak256("initial-policy-v1");
     bytes32 private constant GUEST_VKEY = keccak256("invariant-guest-vkey");
-    bytes4 private constant PROOF_SELECTOR = 0x4388a21c;
     uint256 private constant SIGNER_PK = 0xBEEF1234;
 
     address private bridge = address(0xB01D6E);
@@ -300,8 +305,8 @@ contract ReferenceWithdrawalGateInvariantTest is TestBase {
         vm.chainId(1);
         vm.warp(1_700_000_000);
 
-        InvariantMockZkGateway gateway = new InvariantMockZkGateway();
-        ZkVmWrappedVerifier zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, PROOF_SELECTOR);
+        InvariantMockProofBackend gateway = new InvariantMockProofBackend();
+        ZkVmWrappedVerifier zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY);
         Eip712SignerVerifier signerVerifier =
             new Eip712SignerVerifier("ERCVerifiableInference", "1", vm.addr(SIGNER_PK));
 

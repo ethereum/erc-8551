@@ -1,6 +1,6 @@
 # Sepolia fork suite
 
-`FlashProveD1.fork.t.sol` checks three real SP1 Groth16 proofs against the reference zkVM verifiers and `InferenceVerifierRouter`, calling SP1's Groth16 verifier `0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2` directly (not SP1's owner-managed gateway), on a Sepolia fork. It is not part of `make check`: it needs network access and fixture files that are not in git.
+`FlashProveD1.fork.t.sol` checks three real SP1 Groth16 proofs against the reference zkVM verifiers and `InferenceVerifierRouter`, through `Sp1Backend` pinned to SP1's Groth16 verifier `0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2` (not SP1's owner-managed gateway), on a Sepolia fork. It is not part of `make check`: it needs network access and fixture files that are not in git.
 
 ## Fixtures
 
@@ -21,7 +21,7 @@ The suite reads three files from `test-fork/fixtures/`, plus an optional fourth.
 FOUNDRY_TEST=test-fork forge test --fork-url <sepolia rpc> --fork-block-number 12317755 -vv
 ```
 
-The last recorded run used block 12317755: 9 tests passed (forge 1.10.1), with proofs made on 16 December 2026.
+The last recorded run used block 12317755: 9 tests passed (forge 1.10.1, 18 December 2026, through `Sp1Backend`), with proofs made on 16 December 2026.
 
 The native-values proof verifies only with `context = 0`. The wrapped proof was made with context 0, so `ZkVmWrappedVerifier`, which rebuilds the context as `actionContext(consumer, actionId)`, rejects it for every action (`test_WrappedVerifierRejectsZeroContextD1`). `d1-wrapped-action.json` is that proof for one action. `test_ActionBoundD1RecordsOnceThroughRouter` records it in an `ActionClaimLog` through the router, once. The log's code is placed at the address the proof was made for with `vm.etch`, because the test deploys in a different order than the rehearsal. `test_ActionBoundD1NegativeControls` shows the same proof fails for action 2, in another log (SP1's verifier reverts with `ProofInvalid()`), and through the content-only route, and that the native proof fails with an action context. The gas tests use the native-values proof. Pinning a block needs an RPC that serves archive state; a public RPC without one only works without `--fork-block-number`.
 

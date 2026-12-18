@@ -48,7 +48,7 @@ forge build --use 0.8.20 && forge build --use 0.8.28               # verify comp
 | Path | Role |
 | --- | --- |
 | `src/VerifiableInference.sol` | Standalone normative types, `InferenceClaims` library, and ERC-165 interfaces |
-| `src/reference/` | Modular reference verifiers (`ZkVmWrappedVerifier`, `NativeValuesZkVmVerifier`, `Eip712SignerVerifier`, `AsyncSettlementVerifier`), `InferenceVerifierRouter`, and `ReferenceWithdrawalGate` |
+| `src/reference/` | Modular reference verifiers (`ZkVmWrappedVerifier`, `NativeValuesZkVmVerifier`, `Eip712SignerVerifier`, `AsyncSettlementVerifier`), the proving-system-neutral `IProofBackend` with one adapter per proving system (`backends/Sp1Backend`), `InferenceVerifierRouter`, and `ReferenceWithdrawalGate` |
 | `test/` | Offline unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) Foundry suites |
 | `test-fork/` | Opt-in Sepolia fork suite for real SP1 proofs; reads uncommitted fixtures (see its README) |
 | `script/` | Deployment scripts for `InferenceVerifierRouter` with a FlashProve D1 route: content-only (`DeployFlashProveD1`, demonstration `VerifiedClaimLog`) and action-bound (`DeployActionBoundD1`, demonstration `ActionClaimLog`) |

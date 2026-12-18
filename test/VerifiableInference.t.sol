@@ -12,12 +12,9 @@ import {
     IAsyncInferenceVerifier,
     IInferenceActionGate
 } from "../src/VerifiableInference.sol";
-import {
-    IZkVmVerifierGateway,
-    InsufficientProofGas,
-    ZKVM_PROOF_GAS_LIMIT,
-    ZkVmWrappedVerifier
-} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {IProofBackend, InsufficientProofGas, InvalidProofBackend} from "../src/reference/IProofBackend.sol";
+import {ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {Sp1Backend, ISP1VersionedVerifier} from "../src/reference/backends/Sp1Backend.sol";
 import {Eip712SignerVerifier} from "../src/reference/Eip712SignerVerifier.sol";
 import {AsyncSettlementVerifier} from "../src/reference/AsyncSettlementVerifier.sol";
 import {ReferenceWithdrawalGate} from "../src/reference/ReferenceWithdrawalGate.sol";
@@ -65,10 +62,91 @@ contract MockErc1271Wallet {
     }
 }
 
-/// @dev Gateway whose check never finishes: models a malformed proof that exhausts a precompile call.
-contract GasBurningGateway is IZkVmVerifierGateway {
-    /// @inheritdoc IZkVmVerifierGateway
-    function verifyProof(bytes32, bytes calldata, bytes calldata) external view override {
+/// @dev Gas limit every mock backend declares.
+uint256 constant MOCK_PROOF_GAS = 1_000_000;
+
+/// @dev Base for mock proof backends: declares `MOCK_PROOF_GAS`.
+abstract contract MockBackend is IProofBackend {
+    /// @inheritdoc IProofBackend
+    function maxVerifyGas() external view virtual override returns (uint256) {
+        return MOCK_PROOF_GAS;
+    }
+}
+
+/// @dev Backend that accepts every proof and declares a configurable gas limit.
+contract DeclaredGasBackend is IProofBackend {
+    uint256 public immutable declared;
+
+    constructor(uint256 declared_) {
+        declared = declared_;
+    }
+
+    /// @inheritdoc IProofBackend
+    function verify(bytes32, bytes calldata, bytes calldata) external view override {}
+
+    /// @inheritdoc IProofBackend
+    function maxVerifyGas() external view override returns (uint256) {
+        return declared;
+    }
+}
+
+/// @dev Backend whose check never finishes and that declares `declared` gas.
+contract DeclaredGasBurningBackend is IProofBackend {
+    uint256 public immutable declared;
+
+    constructor(uint256 declared_) {
+        declared = declared_;
+    }
+
+    /// @inheritdoc IProofBackend
+    function verify(bytes32, bytes calldata, bytes calldata) external view override {
+        uint256 x;
+        while (gasleft() > 0) {
+            x = uint256(keccak256(abi.encode(x)));
+        }
+    }
+
+    /// @inheritdoc IProofBackend
+    function maxVerifyGas() external view override returns (uint256) {
+        return declared;
+    }
+}
+
+/// @dev One version-specific SP1 verifier: reports `selector` in its `VERIFIER_HASH` and accepts allowed proofs.
+///      It does not check the selector itself, so tests see `Sp1Backend`'s own check.
+contract MockSp1Verifier is ISP1VersionedVerifier {
+    bytes32 public immutable verifierHash;
+    mapping(bytes32 => bool) public accepted;
+
+    error InvalidSeal();
+
+    constructor(bytes4 selector) {
+        verifierHash = bytes32(selector) | bytes32(uint256(0xabc));
+    }
+
+    function allow(bytes32 vkey, bytes memory publicValues, bytes memory proof) external {
+        accepted[keccak256(abi.encode(vkey, publicValues, proof))] = true;
+    }
+
+    /// @inheritdoc ISP1VersionedVerifier
+    function verifyProof(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes)
+        external
+        view
+        override
+    {
+        if (!accepted[keccak256(abi.encode(programVKey, publicValues, proofBytes))]) revert InvalidSeal();
+    }
+
+    /// @inheritdoc ISP1VersionedVerifier
+    function VERIFIER_HASH() external view override returns (bytes32) {
+        return verifierHash;
+    }
+}
+
+/// @dev Backend whose check never finishes: models a malformed proof that exhausts a precompile call.
+contract GasBurningGateway is MockBackend {
+    /// @inheritdoc IProofBackend
+    function verify(bytes32, bytes calldata, bytes calldata) external view override {
         uint256 x;
         while (gasleft() > 0) {
             x = uint256(keccak256(abi.encode(x)));
@@ -77,9 +155,9 @@ contract GasBurningGateway is IZkVmVerifierGateway {
 }
 
 /// @dev Gateway that accepts every proof after spending about 200,000 gas, like a real pairing check.
-contract GasHungryGateway is IZkVmVerifierGateway {
-    /// @inheritdoc IZkVmVerifierGateway
-    function verifyProof(bytes32, bytes calldata, bytes calldata) external view override {
+contract GasHungryGateway is MockBackend {
+    /// @inheritdoc IProofBackend
+    function verify(bytes32, bytes calldata, bytes calldata) external view override {
         uint256 start = gasleft();
         uint256 x;
         while (start - gasleft() < 200_000) {
@@ -101,11 +179,11 @@ contract GasHungryInnerVerifier {
 
 /// @dev Gateway that routes to an inner verifier through two more call frames, like SP1's gateway and its
 ///      verifier, so each frame keeps back 1/64 of its gas and returns it on failure.
-contract NestedGasHungryGateway is IZkVmVerifierGateway {
+contract NestedGasHungryGateway is MockBackend {
     GasHungryInnerVerifier public immutable inner = new GasHungryInnerVerifier();
 
-    /// @inheritdoc IZkVmVerifierGateway
-    function verifyProof(bytes32, bytes calldata, bytes calldata) external view override {
+    /// @inheritdoc IProofBackend
+    function verify(bytes32, bytes calldata, bytes calldata) external view override {
         NestedGasHungryGateway(address(this)).route();
     }
 
@@ -114,7 +192,7 @@ contract NestedGasHungryGateway is IZkVmVerifierGateway {
     }
 }
 
-contract MockZkVmGateway is IZkVmVerifierGateway {
+contract MockProofBackend is MockBackend {
     mapping(bytes32 => bool) public accepted;
 
     error InvalidSeal();
@@ -123,8 +201,8 @@ contract MockZkVmGateway is IZkVmVerifierGateway {
         accepted[keccak256(abi.encode(vkey, publicValues, seal))] = true;
     }
 
-    /// @inheritdoc IZkVmVerifierGateway
-    function verifyProof(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes)
+    /// @inheritdoc IProofBackend
+    function verify(bytes32 programVKey, bytes calldata publicValues, bytes calldata proofBytes)
         external
         view
         override
@@ -305,7 +383,7 @@ contract VerifiableInferenceTest is TestBase {
     address private challenger = address(0xC4A1);
     address private aggregator = address(0xA660);
 
-    MockZkVmGateway private gateway;
+    MockProofBackend private gateway;
     ZkVmWrappedVerifier private zkVerifier;
     Eip712SignerVerifier private signerVerifier;
     AsyncSettlementVerifier private asyncVerifier;
@@ -316,8 +394,8 @@ contract VerifiableInferenceTest is TestBase {
         vm.warp(1_700_000_000);
 
         signerAddr = vm.addr(SIGNER_PK);
-        gateway = new MockZkVmGateway();
-        zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, PROOF_SELECTOR);
+        gateway = new MockProofBackend();
+        zkVerifier = new ZkVmWrappedVerifier(gateway, GUEST_VKEY);
         signerVerifier = new Eip712SignerVerifier("ERCVerifiableInference", "1", signerAddr);
         asyncVerifier = new AsyncSettlementVerifier(1 ether, 7 days, challenger, aggregator);
 
@@ -633,7 +711,7 @@ contract VerifiableInferenceTest is TestBase {
 
     function test_AssuranceSpoofingAndMaskEnforcement() public {
         vm.expectRevert(ZkVmWrappedVerifier.ZeroAddress.selector);
-        new ZkVmWrappedVerifier(IZkVmVerifierGateway(address(0)), GUEST_VKEY, PROOF_SELECTOR);
+        new ZkVmWrappedVerifier(IProofBackend(address(0)), GUEST_VKEY);
 
         ReferenceWithdrawalGate.GateConfig memory badCfg = ReferenceWithdrawalGate.GateConfig({
             verifier: address(zkVerifier),
@@ -1014,20 +1092,22 @@ contract VerifiableInferenceTest is TestBase {
         assertTrue(ok && cls == AssuranceClass.SignerAttested, "the EOA key still attests");
     }
 
-    /// @notice Negative controls: a pinned proof selector rejects proofs for any other verifier route.
-    function test_ZkVmAdaptersEnforcePinnedProofSelector() public {
+    /// @notice Negative controls: `Sp1Backend` pins one SP1 verifier version, and a proof with another selector (or
+    ///         shorter than one) fails through both zkVM verifiers, even if the vendor verifier would accept it.
+    function test_Sp1BackendEnforcesPinnedProofSelector() public {
         bytes4 sel = 0x4388a21c;
-        ZkVmWrappedVerifier wrapped = new ZkVmWrappedVerifier(gateway, GUEST_VKEY, sel);
+        MockSp1Verifier sp1 = new MockSp1Verifier(sel);
+        Sp1Backend backend = new Sp1Backend(sp1, sel, MOCK_PROOF_GAS);
+        ZkVmWrappedVerifier wrapped = new ZkVmWrappedVerifier(backend, GUEST_VKEY);
         bytes32 inp = keccak256("prompt");
         bytes32 out = keccak256("reply");
         bytes32 job = bytes32(uint256(1));
         bytes32 digest = _actionDigest(inp, out, InferenceClaims.actionContext(address(this), job));
-        // The mock gateway keys seals by their first 4 bytes, so each seal here is exactly one selector long.
-        bytes memory good = abi.encodePacked(sel);
-        bytes memory otherRoute = abi.encodePacked(bytes4(0x11223344));
-        gateway.allow(GUEST_VKEY, abi.encode(digest), good);
-        gateway.allow(GUEST_VKEY, abi.encode(digest), otherRoute);
-        gateway.allow(GUEST_VKEY, abi.encode(digest), hex"4388a2");
+        bytes memory good = abi.encodePacked(sel, bytes4(0x5ea15ea1));
+        bytes memory otherRoute = abi.encodePacked(bytes4(0x11223344), bytes4(0x5ea15ea1));
+        sp1.allow(GUEST_VKEY, abi.encode(digest), good);
+        sp1.allow(GUEST_VKEY, abi.encode(digest), otherRoute);
+        sp1.allow(GUEST_VKEY, abi.encode(digest), hex"4388a2");
         (bool ok, AssuranceClass cls) =
             wrapped.verifyInference(digest, _wrappedEvidence(inp, out, address(this), job, good));
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "pinned route verifies");
@@ -1038,15 +1118,17 @@ contract VerifiableInferenceTest is TestBase {
 
         NativeFixture memory f = _nativeFixture();
         NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, sel, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy);
-        gateway.allow(GUEST_VKEY, f.publicValues, good);
-        gateway.allow(GUEST_VKEY, f.publicValues, otherRoute);
+            new NativeValuesZkVmVerifier(backend, GUEST_VKEY, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy);
+        sp1.allow(GUEST_VKEY, f.publicValues, good);
+        sp1.allow(GUEST_VKEY, f.publicValues, otherRoute);
         (ok, cls) = nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, good));
         assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "native pinned route verifies");
         (ok, cls) = nv.verifyInference(f.digest, abi.encode(f.publicValues, f.ctx, otherRoute));
         assertTrue(!ok && cls == AssuranceClass.Unverified, "native other route must fail");
-        assertEq(bytes32(nv.proofSelector()), bytes32(sel), "selector exposed");
-        assertEq(bytes32(wrapped.proofSelector()), bytes32(sel), "selector exposed");
+        assertEq(bytes32(backend.proofSelector()), bytes32(sel), "selector exposed");
+        assertEq(address(backend.sp1Verifier()), address(sp1), "verifier exposed");
+        assertEq(address(wrapped.backend()), address(backend), "backend exposed");
+        assertEq(nv.proofGasLimit(), MOCK_PROOF_GAS, "gas limit read from the backend");
     }
 
     struct NativeFixture {
@@ -1064,9 +1146,7 @@ contract VerifiableInferenceTest is TestBase {
     function _nativeFixture() private returns (NativeFixture memory f) {
         f.nativeModel = keccak256("sha256-of-int-weights");
         f.nativePolicy = keccak256("greedy-p512-o512");
-        f.nv = new NativeValuesZkVmVerifier(
-            gateway, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy
-        );
+        f.nv = new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy);
         f.inputC = keccak256("prompt-token-ids");
         f.outputC = keccak256("reply-token-ids-with-eos");
         f.ctx = bytes32(0);
@@ -1093,10 +1173,8 @@ contract VerifiableInferenceTest is TestBase {
         bytes32 np = keccak256("native-policy");
         GasBurningGateway burner = new GasBurningGateway();
         IInferenceVerifier[2] memory vs = [
-            IInferenceVerifier(address(new ZkVmWrappedVerifier(burner, GUEST_VKEY, PROOF_SELECTOR))),
-            IInferenceVerifier(
-                address(new NativeValuesZkVmVerifier(burner, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np))
-            )
+            IInferenceVerifier(address(new ZkVmWrappedVerifier(burner, GUEST_VKEY))),
+            IInferenceVerifier(address(new NativeValuesZkVmVerifier(burner, GUEST_VKEY, MODEL_ID, POLICY_ID, nm, np)))
         ];
         bytes memory pv = abi.encode(nm, np, keccak256("in"), keccak256("out"));
         bytes32 digest = InferenceClaims.hashClaim(
@@ -1115,14 +1193,25 @@ contract VerifiableInferenceTest is TestBase {
             (bool ok, AssuranceClass cls) = vs[i].verifyInference{gas: 20_000_000}(digests[i], evidence[i]);
             uint256 used = before - gasleft();
             assertTrue(!ok && cls == AssuranceClass.Unverified, "burning gateway rejects");
-            assertLe(used, ZKVM_PROOF_GAS_LIMIT + 60_000, "gas used is bounded by the cap");
+            assertLe(used, MOCK_PROOF_GAS + 60_000, "gas used is bounded by the cap");
         }
+
+        // The cap is whatever the backend declares, not a constant sized for one proving system.
+        uint256 declared = 3_000_000;
+        ZkVmWrappedVerifier big = new ZkVmWrappedVerifier(new DeclaredGasBurningBackend(declared), GUEST_VKEY);
+        assertEq(big.proofGasLimit(), declared, "cap read from the backend");
+        uint256 before2 = gasleft();
+        (bool ok2,) = big.verifyInference{gas: 20_000_000}(_probeDigest(), _probeEv(hex"4388a21c5ea15ea1"));
+        uint256 used2 = before2 - gasleft();
+        assertFalse(ok2, "burning backend rejects");
+        assertGe(used2, declared * 63 / 64 - 60_000, "the declared cap is forwarded");
+        assertLe(used2, declared + 60_000, "gas used is bounded by the declared cap");
     }
 
     /// @notice Too little gas to forward the full cap reverts instead of reporting a valid proof as invalid.
     function test_ZkVmProofGasStarvationReverts() public {
         GasHungryGateway hungry = new GasHungryGateway();
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY);
         bytes32 pd = _probeDigest();
         bytes memory pe = _probeEv(hex"4388a21c5ea15ea1");
         (bool ok, AssuranceClass cls) = v.verifyInference{gas: 5_000_000}(pd, pe);
@@ -1135,7 +1224,7 @@ contract VerifiableInferenceTest is TestBase {
 
         // A nested gateway returns each frame's 1/64 reserve on failure, so a starved valid proof can leave the
         // adapter more than 1/63 of the cap. Sweep caller gas below and around the inner cost: never a false "invalid".
-        ZkVmWrappedVerifier nested = new ZkVmWrappedVerifier(new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR);
+        ZkVmWrappedVerifier nested = new ZkVmWrappedVerifier(new NestedGasHungryGateway(), GUEST_VKEY);
         for (uint256 g = 600_000; g <= 1_200_000; g += 25_000) {
             try nested.verifyInference{gas: g}(pd, pe) returns (bool okN, AssuranceClass clsN) {
                 assertTrue(okN && clsN == AssuranceClass.WrappedValidityProof, "nested: valid or revert, never invalid");
@@ -1146,8 +1235,7 @@ contract VerifiableInferenceTest is TestBase {
 
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
-        NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, MODEL_ID, POLICY_ID, nm, np);
         bytes memory pv = abi.encode(nm, np, keccak256("in"), keccak256("out"));
         bytes32 digest = InferenceClaims.hashClaim(
             InferenceClaim({
@@ -1169,7 +1257,7 @@ contract VerifiableInferenceTest is TestBase {
     ///         evidence into the gateway call's memory happens before the gas check, never between it and the call.
     function test_ZkVmProofGasStarvationWithLargeEvidence() public {
         GasHungryGateway hungry = new GasHungryGateway();
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(hungry, GUEST_VKEY);
         // The adapter decodes the 300 KB proof and re-encodes it for the gateway before reading `gasleft()`. The sweep
         // must see both outcomes, so it reaches the gateway call rather than starving earlier every time.
         bytes memory wrappedCall =
@@ -1184,8 +1272,7 @@ contract VerifiableInferenceTest is TestBase {
 
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
-        NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(hungry, GUEST_VKEY, MODEL_ID, POLICY_ID, nm, np);
         InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
         _register(r, MODEL_ID, nv);
         InferenceClaim memory claim = InferenceClaim({
@@ -1204,7 +1291,7 @@ contract VerifiableInferenceTest is TestBase {
         }
     }
 
-    /// @dev Zero-filled proof of `length` bytes that starts with the pinned selector, so it reaches the gateway.
+    /// @dev Zero-filled proof of `length` bytes that starts with an SP1-style selector (mock backends ignore it).
     function _selectorPadded(uint256 length) private pure returns (bytes memory proof) {
         proof = new bytes(length);
         for (uint256 i; i < 4; ++i) {
@@ -1212,17 +1299,26 @@ contract VerifiableInferenceTest is TestBase {
         }
     }
 
-    /// @notice A gateway address without code must never make a proof verify.
-    function test_ZkVmCodelessGatewayNeverVerifies() public {
-        IZkVmVerifierGateway none = IZkVmVerifierGateway(address(0xC0DE1E55));
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(none, GUEST_VKEY, PROOF_SELECTOR);
-        _assertNotValid(
-            address(v), abi.encodeCall(v.verifyInference, (_probeDigest(), _probeEv(hex"4388a21c5ea15ea1")))
-        );
+    /// @notice Both zkVM verifiers refuse a backend without code, or one that declares a zero or out-of-range gas
+    ///         limit, and a backend that loses its code after deployment never makes a proof verify.
+    function test_ZkVmVerifiersRejectInvalidBackend() public {
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
-        NativeValuesZkVmVerifier nv =
-            new NativeValuesZkVmVerifier(none, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np);
+        IProofBackend[3] memory bad = [
+            IProofBackend(address(0xC0DE1E55)),
+            IProofBackend(address(new DeclaredGasBackend(0))),
+            IProofBackend(address(new DeclaredGasBackend(uint256(type(uint64).max) + 1)))
+        ];
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(abi.encodeWithSelector(InvalidProofBackend.selector, address(bad[i])));
+            new ZkVmWrappedVerifier(bad[i], GUEST_VKEY);
+            vm.expectRevert(abi.encodeWithSelector(InvalidProofBackend.selector, address(bad[i])));
+            new NativeValuesZkVmVerifier(bad[i], GUEST_VKEY, MODEL_ID, POLICY_ID, nm, np);
+        }
+
+        DeclaredGasBackend lost = new DeclaredGasBackend(MOCK_PROOF_GAS);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(lost, GUEST_VKEY);
+        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(lost, GUEST_VKEY, MODEL_ID, POLICY_ID, nm, np);
         bytes32 digest = InferenceClaims.hashClaim(
             InferenceClaim({
                 modelCommitment: MODEL_ID,
@@ -1234,6 +1330,10 @@ contract VerifiableInferenceTest is TestBase {
         );
         bytes memory ev =
             abi.encode(abi.encode(nm, np, keccak256("in"), keccak256("out")), bytes32(0), hex"4388a21c5ea15ea1");
+        (bool ok, AssuranceClass cls) = nv.verifyInference(digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "accept-all backend verifies while it has code");
+        vm.etch(address(lost), "");
+        _assertNotValid(address(v), abi.encodeCall(v.verifyInference, (_probeDigest(), _probeEv(hex"4388a21c"))));
         _assertNotValid(address(nv), abi.encodeCall(nv.verifyInference, (digest, ev)));
     }
 
@@ -1425,27 +1525,32 @@ contract VerifiableInferenceTest is TestBase {
         assertTrue(!ok && cls == AssuranceClass.Unverified, reason);
     }
 
-    /// @notice A zero proof selector would let the prover or a gateway owner choose the verifier version, so both
-    ///         zkVM adapters refuse it at deployment.
-    function test_ZkVmAdaptersRejectZeroProofSelector() public {
-        vm.expectRevert(ZkVmWrappedVerifier.ZeroProofSelector.selector);
-        new ZkVmWrappedVerifier(gateway, GUEST_VKEY, bytes4(0));
-        vm.expectRevert(NativeValuesZkVmVerifier.ZeroProofSelector.selector);
-        new NativeValuesZkVmVerifier(
-            gateway, GUEST_VKEY, bytes4(0), MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
-        );
+    /// @notice `Sp1Backend` refuses pins that would let the prover or a gateway owner choose the verifier version:
+    ///         a zero selector, a selector that is not the verifier's own, or a verifier without `VERIFIER_HASH` (such
+    ///         as SP1's routing gateway or an address without code).
+    function test_Sp1BackendRejectsBadPins() public {
+        bytes4 sel = 0x4388a21c;
+        MockSp1Verifier sp1 = new MockSp1Verifier(sel);
+        vm.expectRevert(Sp1Backend.ZeroAddress.selector);
+        new Sp1Backend(ISP1VersionedVerifier(address(0)), sel, MOCK_PROOF_GAS);
+        vm.expectRevert(Sp1Backend.ZeroProofSelector.selector);
+        new Sp1Backend(sp1, bytes4(0), MOCK_PROOF_GAS);
+        vm.expectRevert(Sp1Backend.ZeroGasLimit.selector);
+        new Sp1Backend(sp1, sel, 0);
+        vm.expectRevert(abi.encodeWithSelector(Sp1Backend.SelectorNotOfVerifier.selector, bytes4(0x11223344), sel));
+        new Sp1Backend(sp1, 0x11223344, MOCK_PROOF_GAS);
+        address[2] memory notVersioned = [address(gateway), address(0xC0DE1E55)];
+        for (uint256 i; i < notVersioned.length; ++i) {
+            try new Sp1Backend(ISP1VersionedVerifier(notVersioned[i]), sel, MOCK_PROOF_GAS) returns (Sp1Backend) {
+                assertTrue(false, "a verifier without VERIFIER_HASH must be refused");
+            } catch {}
+        }
     }
 
     function test_NativeValuesAdapterRejectsZeroGateway() public {
         vm.expectRevert(NativeValuesZkVmVerifier.ZeroAddress.selector);
         new NativeValuesZkVmVerifier(
-            IZkVmVerifierGateway(address(0)),
-            GUEST_VKEY,
-            PROOF_SELECTOR,
-            MODEL_ID,
-            POLICY_ID,
-            keccak256("m"),
-            keccak256("p")
+            IProofBackend(address(0)), GUEST_VKEY, MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
         );
     }
 
@@ -1607,9 +1712,8 @@ contract VerifiableInferenceTest is TestBase {
     function test_RouterPassesProofGasStarvationThrough() public {
         bytes32 nm = keccak256("native-model");
         bytes32 np = keccak256("native-policy");
-        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
-            new NestedGasHungryGateway(), GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, nm, np
-        );
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(new NestedGasHungryGateway(), GUEST_VKEY, MODEL_ID, POLICY_ID, nm, np);
         InferenceVerifierRouter r = new InferenceVerifierRouter(ROUTER_OWNER);
         _register(r, MODEL_ID, nv);
         InferenceClaim memory c = InferenceClaim(MODEL_ID, keccak256("in"), keccak256("out"), POLICY_ID, 0);
@@ -1801,9 +1905,8 @@ contract VerifiableInferenceTest is TestBase {
         uint8 wrapped = uint8(1) << uint8(AssuranceClass.WrappedValidityProof);
         uint8 signer = uint8(1) << uint8(AssuranceClass.SignerAttested);
         uint8 validity = uint8(1) << uint8(AssuranceClass.ValidityProof);
-        NativeValuesZkVmVerifier nv = new NativeValuesZkVmVerifier(
-            gateway, GUEST_VKEY, PROOF_SELECTOR, MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p")
-        );
+        NativeValuesZkVmVerifier nv =
+            new NativeValuesZkVmVerifier(gateway, GUEST_VKEY, MODEL_ID, POLICY_ID, keccak256("m"), keccak256("p"));
 
         assertEq(uint256(zkVerifier.supportedAssuranceClasses()), uint256(wrapped), "zkVerifier mask");
         assertEq(uint256(nv.supportedAssuranceClasses()), uint256(wrapped), "native-values mask");
