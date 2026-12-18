@@ -116,7 +116,7 @@ An accepted `InferenceClaim` is an execution integrity binding, not an AI safety
 | Path | Contents |
 | --- | --- |
 | [`src/VerifiableInference.sol`](src/VerifiableInference.sol) | Normative Solidity `^0.8.20` enums, `InferenceClaim`, `InferenceClaims` library, and ERC-165 interfaces |
-| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier` (action-bound claims: the proof binds `actionContext`), `NativeValuesZkVmVerifier` (rule 4 native public values, content-addressed claims with `context == 0`), `InferenceVerifierRouter` (one address, one route per model), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
+| [`src/reference/`](src/reference/) | Modular reference contracts: `ZkVmWrappedVerifier` (action-bound claims: the proof binds `actionContext`), `NativeValuesZkVmVerifier` (rule 4 native public values, content-addressed claims with `context == 0`), `IProofBackend` (the one call both zkVM verifiers make; every proving system, SP1 included, gets an adapter such as `backends/Sp1Backend`), `InferenceVerifierRouter` (one address, one route per model), `Eip712SignerVerifier` (EOA and ERC-1271 signers), `AsyncSettlementVerifier`, and `ReferenceWithdrawalGate` |
 | [`test/`](test/) | Offline Foundry unit, negative-control, fuzz, and stateful invariant (`S1` to `S5`) suites |
 | [`docs/assets/viag-architecture.svg`](docs/assets/viag-architecture.svg) | Architecture diagram of claim hashing, verifier interfaces, and action gating |
 | [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) | ERC-8551 MUST and SHOULD traceability matrix to tests |

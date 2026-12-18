@@ -2,7 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {IERC165, AssuranceClass, InferenceClaim, InferenceClaims, IInferenceVerifier} from "../VerifiableInference.sol";
-import {IZkVmVerifierGateway, callZkVmGateway} from "./ZkVmWrappedVerifier.sol";
+import {IProofBackend, callProofBackend, readProofGasLimit} from "./IProofBackend.sol";
 
 /// @title NativeValuesZkVmVerifier
 /// @notice Adapter for zkVM guests that commit their own native public values instead of `claimDigest`
@@ -15,17 +15,17 @@ import {IZkVmVerifierGateway, callZkVmGateway} from "./ZkVmWrappedVerifier.sol";
 ///      recommended form is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment,
 ///      pinnedFilesHash))`. `context` comes from `evidence`, which the proof does not cover, so the adapter accepts only
 ///      `context == 0` (content-addressed claims). Action-bound claims must bind the action inside `inputCommitment`
-///      or use `ZkVmWrappedVerifier`. The gateway hashes `publicValues` into its own public input, so `claimDigest`
-///      never enters a scalar field unchecked. Forwards at most `ZKVM_PROOF_GAS_LIMIT` gas to the gateway and reverts
+///      or use `ZkVmWrappedVerifier`. `IProofBackend` requires every adapter to bind `publicValues` without unchecked
+///      `mod r` reduction (a hash with at least 253 bits, or limbs below r). The proof goes to a pinned `IProofBackend`, which applies any
+///      hashing its vendor verifier needs. Forwards at most `proofGasLimit` gas (declared by the backend) and reverts
 ///      with `InsufficientProofGas` when a failed call may have been starved of gas (see `ZkVmWrappedVerifier`).
 contract NativeValuesZkVmVerifier is IInferenceVerifier {
-    /// @notice Underlying zkVM verification gateway contract.
-    IZkVmVerifierGateway public immutable gateway;
-    /// @notice Pinned verification key of the guest program.
-    bytes32 public immutable programVKey;
-    /// @notice Pinned 4-byte verifier selector that must prefix every proof. It is never zero, so neither the prover
-    ///         nor the owner of a routing gateway (such as SP1's or RISC Zero's) can pick another verifier version.
-    bytes4 public immutable proofSelector;
+    /// @notice Pinned proof backend (one adapter for one vendor verifier version).
+    IProofBackend public immutable backend;
+    /// @notice Pinned identifier of the guest program.
+    bytes32 public immutable programId;
+    /// @notice Gas forwarded to the backend, as `backend.maxVerifyGas()` declared at deployment.
+    uint256 public immutable proofGasLimit;
     /// @notice Pinned ERC-8551 `modelCommitment` covering every file the inner verifier reads.
     bytes32 public immutable modelCommitment;
     /// @notice Pinned ERC-8551 `policyCommitment` covering every parameter the inner verifier checks.
@@ -36,22 +36,19 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
     bytes32 public immutable nativePolicyCommitment;
 
     error ZeroAddress();
-    error ZeroProofSelector();
 
     constructor(
-        IZkVmVerifierGateway gateway_,
-        bytes32 programVKey_,
-        bytes4 proofSelector_,
+        IProofBackend backend_,
+        bytes32 programId_,
         bytes32 modelCommitment_,
         bytes32 policyCommitment_,
         bytes32 nativeModelCommitment_,
         bytes32 nativePolicyCommitment_
     ) {
-        if (address(gateway_) == address(0)) revert ZeroAddress();
-        if (proofSelector_ == bytes4(0)) revert ZeroProofSelector();
-        gateway = gateway_;
-        programVKey = programVKey_;
-        proofSelector = proofSelector_;
+        if (address(backend_) == address(0)) revert ZeroAddress();
+        backend = backend_;
+        programId = programId_;
+        proofGasLimit = readProofGasLimit(backend_);
         modelCommitment = modelCommitment_;
         policyCommitment = policyCommitment_;
         nativeModelCommitment = nativeModelCommitment_;
@@ -93,12 +90,9 @@ contract NativeValuesZkVmVerifier is IInferenceVerifier {
             })
         );
         if (rebuilt != claimDigest) return (false, AssuranceClass.Unverified);
-        if (proofBytes.length < 4 || bytes4(proofBytes) != proofSelector) {
-            return (false, AssuranceClass.Unverified);
-        }
 
-        bytes memory data = abi.encodeCall(IZkVmVerifierGateway.verifyProof, (programVKey, publicValues, proofBytes));
-        return callZkVmGateway(gateway, data)
+        bytes memory data = abi.encodeCall(IProofBackend.verify, (programId, publicValues, proofBytes));
+        return callProofBackend(backend, proofGasLimit, data)
             ? (true, AssuranceClass.WrappedValidityProof)
             : (false, AssuranceClass.Unverified);
     }

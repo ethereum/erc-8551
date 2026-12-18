@@ -2,7 +2,8 @@
   "chainId": 11155111,
   "status": "not deployed yet: addresses and transactions are filled in after script/DeployFlashProveD1.s.sol is broadcast to Sepolia",
   "script": "script/DeployFlashProveD1.s.sol",
-  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after VerifiedClaimLog was pinned to one verifier and the router rejected undefined mask bits: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,819,753; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,915; VerifiedClaimLog deployment 1,555,008; record D1 through the router 266,256 (proof regenerated on 16 December 2026; the earlier proof of the same claim used 266,280). In the previous rehearsal, with the unpinned VerifiedClaimLog, the record through the router used 266,620 and the same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing added 10,613 gas per transaction. Deployment and storage costs are several times higher than in the first rehearsal (router 684,500, registerRoute 73,231). That run used another Anvil version; the cause of the difference was not isolated.",
+  "sourceCommit": null,
+  "rehearsal": "Anvil 1.10.1 fork of Sepolia at block 12317755, 18 December 2026, with the SP1 verifier behind Sp1Backend: all 6 transactions succeeded. Gas per transaction (receipt gasUsed): Sp1Backend deployment 1,721,747; router deployment 4,819,753; NativeValuesZkVmVerifier deployment 3,630,630; registerRoute 243,871; VerifiedClaimLog deployment 1,555,008; record D1 through the router 271,013. The same script on main (SP1 verifier called directly) at the same block, on the same Anvil, with the same proof: record 266,256, so the adapter adds 4,757 gas per verification; NativeValuesZkVmVerifier deployment 3,882,552, so each verifier deployment is 251,922 gas cheaper. Earlier rehearsals: Anvil 1.10.1 fork of Sepolia at block 12317755 (anvil_nodeInfo reports the Amsterdam hardfork), after VerifiedClaimLog was pinned to one verifier and the router rejected undefined mask bits: all 5 transactions succeeded. Gas per transaction (receipt gasUsed): router deployment 4,819,753; NativeValuesZkVmVerifier deployment 3,882,552; registerRoute 243,915; VerifiedClaimLog deployment 1,555,008; record D1 through the router 266,256 (proof regenerated on 16 December 2026; the earlier proof of the same claim used 266,280). In the previous rehearsal, with the unpinned VerifiedClaimLog, the record through the router used 266,620 and the same record sent straight to NativeValuesZkVmVerifier used 256,007, so routing added 10,613 gas per transaction. Deployment and storage costs are several times higher than in the first rehearsal (router 684,500, registerRoute 73,231). That run used another Anvil version; the cause of the difference was not isolated.",
   "claimLog": {
     "address": null,
     "contract": "VerifiedClaimLog",
@@ -23,7 +24,14 @@
       "make a revoked route verify again",
       "make a claim about one model verify through another model's route"
     ],
-    "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay.",
+    "revocationPolicy": "The owner revokes a route only when the verifier behind it can accept a false claim: a published soundness advisory for the pinned vendor verifier version, adapter, verifier or guest program, or a demonstrated forgery. It never revokes to deprecate a version or to push consumers to upgrade. Each revocation is recorded in revocations with its reason and the replacement router (docs/EXTENDING_PROOF_SYSTEMS.md, Retiring a backend).",
+    "trustModels": "Delegated: a consumer pins this router and a model commitment. On this router the owner can only stop claims (revoke a broken backend at once), never make a false one pass; moving to any new router is a new trust decision, checked as in docs/EXTENDING_PROOF_SYSTEMS.md (Checking a new router). Self-custody: a consumer pins the version-specific verifier directly; no owner can affect it, and it watches vendor advisories and acts through its own timelock.",
+    "afterSoundnessBreak": "Revoke the affected routes on every router whose routes reach the broken vendor verifier version (for D1: this router and the action-bound router of actionBoundRehearsal). For each affected router, deploy one replacement router with the same owner, new instances of the adapter and verifiers, and register the same model commitments there. Record each old/new router pair in revocations. Consumers repin from their router to its replacement through their own config delay.",
+    "status": "current",
+    "plannedUpgrades": "A new router for a new vendor verifier version without a soundness break, never revoking this one: only when the prover no longer produces proofs for the pinned version or the new version saves at least upgradeGasThreshold gas per verification. Pending upgrades are batched into one router. Each model has exactly one current router; older ones are superseded but stay live.",
+    "upgradeGasThreshold": null,
+    "revocations": [],
+    "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy or an EIP-7702 delegated account) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay. A consumer moving to a new router (after a break or for a planned upgrade) trusts the owner's registrations there and checks the route, verifier, backend and vendor verifier against this file before its config change activates.",
     "supportedAssuranceClasses": "Union of every registered route's mask; it does not shrink when a route is revoked.",
     "routes": [
       {
@@ -44,14 +52,19 @@
       "innerVerifierCommitmentPreimage": "keccak256(abi.encodePacked(cpv.elf SP1 vkey 0x0032ad7a51a8922fc790fabf528bb891d1653e5ab03e1f91955e8ffbc5369093, FlashProve build hash ascii 6a36af9eb061f997fd1ef5b8a467b5a421e414854dd5063fd627ff4fc469c0d3)); cpv.elf sha256 b61e2472261c3de6c944b4617627877cb0a343a3610d1046223e4f761003d30a",
       "outerProgramVKey": "0x001c9499171bcbf7334bc33989de172be81b678d1d39ca0af40a5294fe25436b",
       "outerProgram": "viag-flashprove-wrapper guest viag-agg, default features, ELF sha256 86fb102e9f91e9454d6a18d6ffb30eef9ca03d51714200f0f85badc5673eaec3, built with cargo prove build --docker --tag v6.10.0 --locked",
-      "outerVerifier": {
+      "backend": {
+        "address": null,
+        "deploymentTx": null,
+        "contract": "Sp1Backend",
+        "maxVerifyGas": 1000000,
         "verifier": "0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2",
         "proofSystem": "SP1 Groth16 BN254",
         "version": "SP1 6.10.0 prover, circuit v6.1.0 (proof selector 0x4388a21c)",
         "proofSelector": "0x4388a21c",
-        "pinnedDirectly": "Called directly, not through SP1's gateway 0x397A5f7f3dBd538f23DE225B51f532c34448dA9B, which routes by the proof's first 4 bytes and whose owner (EOA 0xBaB2c2aF5b91695e65955DA60d63aD1b2aE81126) can add routes. Read-only check at Sepolia block 12317752: 6,741 bytes of code, empty EIP-1967 implementation, admin and beacon slots, no owner(), VERSION() v6.1.0, no SSTORE, DELEGATECALL or SELFDESTRUCT opcode in a linear bytecode scan (a heuristic)."
+        "pinnedDirectly": "Called directly, not through SP1's gateway 0x397A5f7f3dBd538f23DE225B51f532c34448dA9B, which routes by the proof's first 4 bytes and whose owner (EOA 0xBaB2c2aF5b91695e65955DA60d63aD1b2aE81126) can add routes. Read-only check at Sepolia block 12317752: 6,741 bytes of code, empty EIP-1967 implementation, admin and beacon slots, no owner(), VERSION() v6.1.0, no SSTORE, DELEGATECALL or SELFDESTRUCT opcode in a linear bytecode scan (a heuristic). Sp1Backend checks at deployment that its pinned selector equals the verifier's VERIFIER_HASH(), so it cannot point at the gateway.",
+        "pauseOwner": "none",
+        "sharedBy": "Every verifier on this router. The action-bound router deploys its own Sp1Backend instance with the same pins (script/DeployActionBoundD1.s.sol), so a soundness break in SP1 v6.1.0 affects both routers"
       },
-      "gasLimitToOuterVerifier": 1000000,
       "trustedSetup": "SP1 v6 Groth16 circuit trusted setup (Succinct). Whether FlashProve relies on any setup was not checked for this descriptor.",
       "statedSoundness": "FlashProve result line of the accepted call: bits=128 least-round=128.00 least-round-without-work=96.23 work=32 (Sekisho Sepolia D1 stage journals, FlashProve 9e2bdd8). SP1 states no single soundness figure for the recursion and Groth16 wrap.",
       "modelCommitment": {
@@ -95,6 +108,7 @@
     "what": "A second router with ZkVmWrappedVerifier (wrapped-digest program key 0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce, selector 0x4388a21c) as the route for the D1 model, and a demonstration ActionClaimLog pinned to it. A model has one route per router, so the content-only and action-bound routes for D1 need separate routers.",
     "run": "Anvil 1.10.1 fork of Sepolia at block 12317755, 16 December 2026. deploy() gave the log 0xF16F21b9F34665Dc6f91f3cd312421881ba87DdC and context actionContext(log, 1) = 0x37f0dd488a149c396b23933c1f5c282e49c58e12c4d915a935776eb6e1dd1c05 (recomputed with cast). The wrapper then proved D1 with --extra set to that context on one H100 (prove_seconds 66.3). record(log) recorded action 1 through the router and SP1's Groth16 verifier, emitting ActionClaimVerified with claim digest 0x2ef72b394455bcf14d8dd64e73a13d8003a97c0003ba8bc49c530c525b25d923 and class WrappedValidityProof.",
     "gasPerTransaction": "receipt gasUsed: router deployment 4,819,753; ZkVmWrappedVerifier deployment 3,319,881; registerRoute 243,914; ActionClaimLog deployment 2,433,794; record action 1 through the router 379,468 (includes the record-once storage write and the 7-field evidence).",
-    "status": "rehearsal only, not deployed to Sepolia"
+    "status": "rehearsal only, not deployed to Sepolia",
+    "afterSp1Backend": "deploy() now deploys its own Sp1Backend with the pins shared with DeployFlashProveD1 (SP1 v6.1.0 verifier, selector 0x4388a21c, 1,000,000 gas), so the set-once route cannot be built on another backend; ZkVmWrappedVerifier takes (backend, programId). The fork suite reproduces the recording through Sp1Backend with the log's code etched at 0xF16F21b9F34665Dc6f91f3cd312421881ba87DdC (test_ActionBoundD1RecordsOnceThroughRouter, forge 1.10.1, 18 December 2026). A fresh deployment gives the log another address, so it needs a new proof made for that log's context."
   }
 }

@@ -2,12 +2,9 @@
 pragma solidity ^0.8.20;
 
 import {AssuranceClass, IInferenceVerifier, InferenceClaim, InferenceClaims} from "../src/VerifiableInference.sol";
-import {
-    IZkVmVerifierGateway,
-    InsufficientProofGas,
-    ZKVM_PROOF_GAS_LIMIT,
-    ZkVmWrappedVerifier
-} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {InsufficientProofGas} from "../src/reference/IProofBackend.sol";
+import {ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {Sp1Backend, ISP1VersionedVerifier} from "../src/reference/backends/Sp1Backend.sol";
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
 import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 import {TestBase} from "../test/utils/TestBase.sol";
@@ -41,10 +38,13 @@ interface ISekishoGate {
 contract FlashProveD1ForkTest is TestBase {
     /// @dev SP1 Groth16 verifier v6.1.0 (selector 0x4388a21c), pinned directly. SP1's gateway at
     /// 0x397A5f7f3dBd538f23DE225B51f532c34448dA9B routes by the proof's first 4 bytes and its owner can add routes.
-    IZkVmVerifierGateway internal constant SP1_VERIFIER =
-        IZkVmVerifierGateway(0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2);
-    /// @dev The same selector is also pinned in each adapter, so the descriptor's version is enforced on-chain.
+    ISP1VersionedVerifier internal constant SP1_VERIFIER =
+        ISP1VersionedVerifier(0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2);
+    /// @dev The same selector is also pinned in `Sp1Backend`, so the descriptor's version is enforced on-chain.
     bytes4 internal constant SP1_SELECTOR = 0x4388a21c;
+    /// @dev Gas the verifiers forward to `Sp1Backend` (as in script/DeployFlashProveD1.s.sol).
+    uint256 internal constant SP1_PROOF_GAS = 1_000_000;
+    Sp1Backend private sp1BackendCache;
     ISekishoGate internal constant LUCID_D1_GATE = ISekishoGate(0x8Cf53Bd52C097400762A304d7f01784bE5a4c24F);
 
     /// @dev Program keys of wrapper/guest built reproducibly (sp1 v6.10.0 Docker image): default and `wrapped-digest`.
@@ -172,8 +172,16 @@ contract FlashProveD1ForkTest is TestBase {
         out[100] = bytes1(uint8(out[100]) ^ 0x01);
     }
 
+    /// @dev The shared `Sp1Backend`, deployed on first use (its constructor reads the fork's SP1 verifier).
+    function _backend() internal returns (Sp1Backend) {
+        if (address(sp1BackendCache) == address(0)) {
+            sp1BackendCache = new Sp1Backend(SP1_VERIFIER, SP1_SELECTOR, SP1_PROOF_GAS);
+        }
+        return sp1BackendCache;
+    }
+
     function _native() internal returns (NativeValuesZkVmVerifier) {
-        return new NativeValuesZkVmVerifier(SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
+        return new NativeValuesZkVmVerifier(_backend(), NATIVE_VKEY, _model(), _policy(), _model(), _policy());
     }
 
     /// @notice The independently rebuilt configHash and request reproduce Lucid's on-chain D1 claim digest.
@@ -232,14 +240,14 @@ contract FlashProveD1ForkTest is TestBase {
             "proof of the other variant"
         );
         NativeValuesZkVmVerifier wrongKey =
-            new NativeValuesZkVmVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR, _model(), _policy(), _model(), _policy());
+            new NativeValuesZkVmVerifier(_backend(), WRAPPED_VKEY, _model(), _policy(), _model(), _policy());
         _no(wrongKey, _digest(inp, out, 0), ev, "wrong program key");
         NativeValuesZkVmVerifier wrongModel = new NativeValuesZkVmVerifier(
-            SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, keccak256("other model"), _policy(), keccak256("other model"), _policy()
+            _backend(), NATIVE_VKEY, keccak256("other model"), _policy(), keccak256("other model"), _policy()
         );
         _no(wrongModel, _digest(inp, out, 0), ev, "other pinned model");
         NativeValuesZkVmVerifier wrongPolicy = new NativeValuesZkVmVerifier(
-            SP1_VERIFIER, NATIVE_VKEY, SP1_SELECTOR, _model(), keccak256("other policy"), _model(), keccak256("other policy")
+            _backend(), NATIVE_VKEY, _model(), keccak256("other policy"), _model(), keccak256("other policy")
         );
         _no(wrongPolicy, _digest(inp, out, 0), ev, "other pinned policy");
     }
@@ -249,7 +257,7 @@ contract FlashProveD1ForkTest is TestBase {
     /// action-bound proof needs a new wrap with `--extra actionContext(consumer, actionId)`.
     function test_WrappedVerifierRejectsZeroContextD1() public {
         if (!_requireSepoliaFork()) return;
-        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier v = new ZkVmWrappedVerifier(_backend(), WRAPPED_VKEY);
         bytes32 inp = _input();
         bytes32 out = _output();
         bytes32 actionId = keccak256("job 1");
@@ -277,7 +285,7 @@ contract FlashProveD1ForkTest is TestBase {
 
     event log_named_uint(string key, uint256 val);
 
-    /// @notice A malformed proof is rejected and costs the caller at most about ZKVM_PROOF_GAS_LIMIT, whatever gas
+    /// @notice A malformed proof is rejected and costs the caller at most about SP1_PROOF_GAS, whatever gas
     /// the caller forwards. Before the cap, it consumed 93,900,292 of 100,000,000 forwarded gas.
     function test_FlippedProofGasIsCapped() public {
         if (!_requireSepoliaFork()) return;
@@ -292,7 +300,7 @@ contract FlashProveD1ForkTest is TestBase {
             uint256 used = before - gasleft();
             emit log_named_uint("flipped proof, gas used", used);
             assertTrue(!ok && cls == AssuranceClass.Unverified, "flipped proof rejected");
-            assertLe(used, ZKVM_PROOF_GAS_LIMIT + 60_000, "bounded by the cap");
+            assertLe(used, SP1_PROOF_GAS + 60_000, "bounded by the cap");
         }
         uint256 b2 = gasleft();
         (bool ok2,) = v.verifyInference{gas: 3_000_000}(d, good);
@@ -406,7 +414,7 @@ contract FlashProveD1ForkTest is TestBase {
         actIn = _input();
         actOut = _output();
         r = new InferenceVerifierRouter(address(this));
-        r.registerRoute(_model(), new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR));
+        r.registerRoute(_model(), new ZkVmWrappedVerifier(_backend(), WRAPPED_VKEY));
         vm.etch(ACTION_LOG, address(new ActionClaimLog(r)).code);
         log = ActionClaimLog(ACTION_LOG);
         assertEq(log.contextOf(ACTION_ID), actionFixtureContext, "proof was made for this log's action 1");

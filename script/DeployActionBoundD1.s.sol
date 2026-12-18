@@ -2,7 +2,9 @@
 pragma solidity ^0.8.20;
 
 import {AssuranceClass, IInferenceVerifier, InferenceClaim, InferenceClaims} from "../src/VerifiableInference.sol";
-import {IZkVmVerifierGateway, ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {ZkVmWrappedVerifier} from "../src/reference/ZkVmWrappedVerifier.sol";
+import {Sp1Backend} from "../src/reference/backends/Sp1Backend.sol";
+import {D1_SP1_VERIFIER, D1_SP1_SELECTOR, D1_SP1_PROOF_GAS} from "./DeployFlashProveD1.s.sol";
 import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 
 /// @dev Forge cheatcodes used by the script (the repository has no forge-std).
@@ -83,9 +85,10 @@ contract ActionClaimLog {
 }
 
 /// @title DeployActionBoundD1
-/// @notice Two steps around one GPU run. `deploy()` deploys an `InferenceVerifierRouter` (owned by the broadcaster),
-///         a `ZkVmWrappedVerifier` pinned to the wrapped-digest guest as the route for the FlashProve D1 model, and an
-///         `ActionClaimLog` pinned to that router; it returns the context to prove for `ACTION_ID`. After the wrapper
+/// @notice Two steps around one GPU run. `deploy()` deploys an `Sp1Backend` pinned to SP1 Groth16 v6.1.0 (the
+///         same pins as `DeployFlashProveD1`), an `InferenceVerifierRouter` (owned by the broadcaster), a
+///         `ZkVmWrappedVerifier` on that backend pinned to the wrapped-digest guest as the route for the FlashProve D1
+///         model, and an `ActionClaimLog` pinned to that router; it returns the context to prove for `ACTION_ID`. After the wrapper
 ///         has proved with `--extra <that context>`, `record(log)` records the D1 claim for `ACTION_ID` through the
 ///         router.
 /// @dev A model has one route per router, so this router is separate from the content-only router of
@@ -96,11 +99,6 @@ contract DeployActionBoundD1 {
     /// @dev Foundry's default script sender, used when no `--sender` is given.
     address internal constant FOUNDRY_DEFAULT_SENDER = 0x1804c8AB1F12E6bbf3894d4083f33e07309d1f38;
 
-    /// @notice SP1 Groth16 verifier v6.1.0 on Sepolia, pinned directly rather than through SP1's owner-managed gateway.
-    IZkVmVerifierGateway public constant SP1_VERIFIER =
-        IZkVmVerifierGateway(0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2);
-    /// @notice Selector of SP1's v6.1.0 Groth16 verifier.
-    bytes4 public constant SP1_SELECTOR = 0x4388a21c;
     /// @notice Program key of the `wrapped-digest` guest build.
     bytes32 public constant WRAPPED_VKEY = 0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce;
     /// @notice Pinned ERC-8551 modelCommitment (FlashProve, cpv.elf, Maverick commitment ID, ivk files).
@@ -114,20 +112,29 @@ contract DeployActionBoundD1 {
     /// @notice The proof fixture was made for another context than this log's.
     error FixtureContextMismatch(bytes32 fixtureContext, bytes32 logContext);
 
-    /// @notice Deploys the router, the wrapped verifier and its route, and the log.
+    /// @notice Deploys the backend, the router, the wrapped verifier and its route, and the log.
+    /// @dev The backend is deployed here, never passed in, so the set-once route can only use the SP1 verifier
+    ///      version the soundness descriptor names.
+    /// @return backend `Sp1Backend` address.
     /// @return router Router address.
     /// @return wrapped Wrapped verifier address.
     /// @return log `ActionClaimLog` address.
     /// @return context Context to pass to the wrapper as `--extra` for `ACTION_ID`.
-    function deploy() external returns (address router, address wrapped, address log, bytes32 context) {
-        if (msg.sender == FOUNDRY_DEFAULT_SENDER) revert SenderNotSet();
+    function deploy()
+        external
+        returns (address backend, address router, address wrapped, address log, bytes32 context)
+    {
+        if (msg.sender == FOUNDRY_DEFAULT_SENDER) {
+            revert SenderNotSet();
+        }
         VM.startBroadcast();
+        Sp1Backend b = new Sp1Backend(D1_SP1_VERIFIER, D1_SP1_SELECTOR, D1_SP1_PROOF_GAS);
         InferenceVerifierRouter r = new InferenceVerifierRouter(msg.sender);
-        ZkVmWrappedVerifier wv = new ZkVmWrappedVerifier(SP1_VERIFIER, WRAPPED_VKEY, SP1_SELECTOR);
+        ZkVmWrappedVerifier wv = new ZkVmWrappedVerifier(b, WRAPPED_VKEY);
         r.registerRoute(MODEL, wv);
         ActionClaimLog l = new ActionClaimLog(r);
         VM.stopBroadcast();
-        return (address(r), address(wv), address(l), l.contextOf(ACTION_ID));
+        return (address(b), address(r), address(wv), address(l), l.contextOf(ACTION_ID));
     }
 
     /// @notice Records the D1 claim for `ACTION_ID` in `log`, through the router `log` is pinned to.
