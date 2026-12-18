@@ -1131,6 +1131,38 @@ contract VerifiableInferenceTest is TestBase {
         assertEq(nv.proofGasLimit(), MOCK_PROOF_GAS, "gas limit read from the backend");
     }
 
+    /// @notice Negative control for `programId` binding: a verifier pinned to another program rejects a proof that
+    ///         the backend accepts for the pinned guest, on both zkVM verifiers.
+    function test_ZkVmVerifiersRejectProofOfAnotherProgram() public {
+        bytes4 sel = 0x4388a21c;
+        MockSp1Verifier sp1 = new MockSp1Verifier(sel);
+        Sp1Backend backend = new Sp1Backend(sp1, sel, MOCK_PROOF_GAS);
+        bytes memory good = abi.encodePacked(sel, bytes4(0x5ea15ea1));
+        bytes32 job = bytes32(uint256(1));
+        bytes32 digest =
+            _actionDigest(keccak256("prompt"), keccak256("reply"), InferenceClaims.actionContext(address(this), job));
+        sp1.allow(GUEST_VKEY, abi.encode(digest), good);
+        bytes memory ev = _wrappedEvidence(keccak256("prompt"), keccak256("reply"), address(this), job, good);
+        (bool ok, AssuranceClass cls) = new ZkVmWrappedVerifier(backend, GUEST_VKEY).verifyInference(digest, ev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "pinned program verifies");
+        (ok, cls) = new ZkVmWrappedVerifier(backend, keccak256("other program")).verifyInference(digest, ev);
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "proof of another program must fail");
+
+        NativeFixture memory f = _nativeFixture();
+        sp1.allow(GUEST_VKEY, f.publicValues, good);
+        bytes memory nev = abi.encode(f.publicValues, f.ctx, good);
+        (ok, cls) = new NativeValuesZkVmVerifier(
+                backend, GUEST_VKEY, MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy
+            )
+            .verifyInference(f.digest, nev);
+        assertTrue(ok && cls == AssuranceClass.WrappedValidityProof, "native pinned program verifies");
+        (ok, cls) = new NativeValuesZkVmVerifier(
+                backend, keccak256("other program"), MODEL_ID, POLICY_ID, f.nativeModel, f.nativePolicy
+            )
+            .verifyInference(f.digest, nev);
+        assertTrue(!ok && cls == AssuranceClass.Unverified, "native proof of another program must fail");
+    }
+
     struct NativeFixture {
         NativeValuesZkVmVerifier nv;
         bytes32 nativeModel;

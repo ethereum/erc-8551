@@ -30,7 +30,7 @@
     "plannedUpgrades": "A new router for a new vendor verifier version without a soundness break, never revoking this one: only when the prover no longer produces proofs for the pinned version or the new version saves at least upgradeGasThreshold gas per verification. Pending upgrades are batched into one router. Each model has exactly one current router; older ones are superseded but stay live.",
     "upgradeGasThreshold": null,
     "revocations": [],
-    "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay. A consumer moving to a new router (after a break or for a planned upgrade) trusts the owner's registrations there and checks the route, verifier, backend and vendor verifier against this file before its config change activates.",
+    "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy or an EIP-7702 delegated account) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay. A consumer moving to a new router (after a break or for a planned upgrade) trusts the owner's registrations there and checks the route, verifier, backend and vendor verifier against this file before its config change activates.",
     "supportedAssuranceClasses": "Union of every registered route's mask; it does not shrink when a route is revoked.",
     "routes": [
       {

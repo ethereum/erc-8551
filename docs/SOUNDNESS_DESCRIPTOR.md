@@ -1,6 +1,6 @@
 # Soundness descriptor
 
-ERC-8551 `IInferenceVerifier` rule 5: a verifier SHOULD publish, with its deployment, a soundness descriptor that states the inner verifier or program commitment, the outer program verification key, any trusted setup, and the soundness level the inner system states (or that it states none). Consumers need not enforce the descriptor on-chain. Governance reads it before proposing a verifier behind `configDelay`.
+ERC-8551 `IInferenceVerifier` rule 5: a verifier SHOULD publish, with its deployment, a soundness descriptor that states the inner verifier or program commitment, the outer program verification key, every contract it calls to check a proof (by address and version), any trusted setup, and the soundness level the inner system states (or that it states none). Consumers need not enforce the descriptor on-chain. Governance reads it before proposing a verifier behind `configDelay`.
 
 Each deployment of a reference verifier records one JSON object per verifier address in `deployments/<chainId>.json`, next to its address and deployment transaction.
 

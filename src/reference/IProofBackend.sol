@@ -6,9 +6,13 @@ pragma solidity ^0.8.20;
 /// @dev Every proving system, SP1 included, is reached through one adapter per vendor verifier version, so the
 ///      verifiers hold no vendor logic. An adapter:
 ///      - MUST revert on every invalid proof, and MUST be callable with STATICCALL.
-///      - MUST be immutable code that calls one version-specific vendor verifier directly, never a vendor router or a
-///        proxy. If the vendor's proofs carry a version selector, the adapter MUST pin it, MUST reject proofs with any
-///        other selector, and MUST check at deployment that it equals the pinned verifier's own selector.
+///      - MUST revert unless `proof` proves the program `programId`. If the vendor verifier hard-codes one program (a
+///        per-circuit verifier), the adapter pins that program's identifier as an immutable and reverts when
+///        `programId` differs.
+///      - MUST be immutable code that calls one version-specific vendor verifier directly, never a vendor router, a
+///        proxy, or an account with an EIP-7702 delegation (its key holder can change the code it runs). If the
+///        vendor's proofs carry a version selector, the adapter MUST pin it, MUST reject proofs with any other
+///        selector, and MUST check at deployment that it equals the pinned verifier's own selector.
 ///      - MUST declare in `maxVerifyGas` enough gas for a valid check through every call frame the check uses, each of
 ///        which keeps back 1/64 of its gas (EIP-150), with headroom for gas repricing in later network upgrades. The
 ///        verifiers read it once, so a value that is too low makes every valid proof fail for good.
