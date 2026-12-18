@@ -14,10 +14,10 @@ import {IProofBackend, callProofBackend, readProofGasLimit} from "./IProofBacken
 ///      context from another chain, or any context not built by `actionContext` therefore never verifies, and a proof
 ///      for one action, consumer or chain cannot verify another. The fields in `evidence` only add checks: each must
 ///      agree with the caller's `claimDigest`, which the proof fixes. For content-addressed claims (`context == 0`),
-///      use `NativeValuesZkVmVerifier`. The proof goes to a pinned `IProofBackend`, so the contract holds no
-///      proving-system logic. It forwards at most `proofGasLimit` gas (declared by the backend and read once at
-///      deployment), so a malformed proof costs the caller a bounded amount, and reverts with `InsufficientProofGas`
-///      when a failed call may have been starved of gas.
+///      use a verifier whose guest commits the claim fields themselves rather than a digest. The proof goes to a
+///      pinned `IProofBackend`, so the contract holds no proving-system logic. It forwards at most `proofGasLimit`
+///      gas (declared by the backend and read once at deployment), so a malformed proof costs the caller a bounded
+///      amount, and reverts with `InsufficientProofGas` when a failed call may have been starved of gas.
 contract ZkVmWrappedVerifier is IInferenceVerifier {
     /// @notice Pinned proof backend (one adapter for one vendor verifier version).
     IProofBackend public immutable backend;
