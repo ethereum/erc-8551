@@ -6,6 +6,14 @@ import {Sp1Backend, ISP1VersionedVerifier} from "../src/reference/backends/Sp1Ba
 import {NativeValuesZkVmVerifier} from "../src/reference/NativeValuesZkVmVerifier.sol";
 import {InferenceVerifierRouter} from "../src/reference/InferenceVerifierRouter.sol";
 
+/// @dev SP1 pins shared by both D1 deploy scripts, so the content-only and action-bound routes use the same verifier
+///      version (deployments/11155111.json).
+ISP1VersionedVerifier constant D1_SP1_VERIFIER = ISP1VersionedVerifier(0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2);
+/// @dev Selector of SP1's v6.1.0 Groth16 verifier.
+bytes4 constant D1_SP1_SELECTOR = 0x4388a21c;
+/// @dev Gas the verifiers forward to `Sp1Backend`.
+uint256 constant D1_SP1_PROOF_GAS = 1_000_000;
+
 /// @dev Forge cheatcodes used by the script (the repository has no forge-std).
 interface IScriptCheats {
     function startBroadcast() external;
@@ -61,13 +69,12 @@ contract DeployFlashProveD1 {
     address internal constant FOUNDRY_DEFAULT_SENDER = 0x1804c8AB1F12E6bbf3894d4083f33e07309d1f38;
 
     /// @notice SP1 Groth16 verifier v6.1.0 on Sepolia, pinned directly rather than through SP1's owner-managed gateway.
-    ISP1VersionedVerifier public constant SP1_VERIFIER =
-        ISP1VersionedVerifier(0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2);
+    ISP1VersionedVerifier public constant SP1_VERIFIER = D1_SP1_VERIFIER;
     /// @notice Selector of SP1's v6.1.0 Groth16 verifier, pinned in `Sp1Backend`.
-    bytes4 public constant SP1_SELECTOR = 0x4388a21c;
+    bytes4 public constant SP1_SELECTOR = D1_SP1_SELECTOR;
     /// @notice Gas the verifiers forward to `Sp1Backend`. One valid D1 check through the backend uses about a quarter
     ///         of it (deployments/11155111.json).
-    uint256 public constant SP1_PROOF_GAS = 1_000_000;
+    uint256 public constant SP1_PROOF_GAS = D1_SP1_PROOF_GAS;
     /// @notice Program key of the default (native values) guest build.
     bytes32 public constant NATIVE_VKEY = 0x001c9499171bcbf7334bc33989de172be81b678d1d39ca0af40a5294fe25436b;
     /// @notice Pinned ERC-8551 modelCommitment (FlashProve, cpv.elf, Maverick commitment ID, ivk files).

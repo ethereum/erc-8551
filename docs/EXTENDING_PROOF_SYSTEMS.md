@@ -62,7 +62,8 @@ An adapter is a small contract that implements `IProofBackend` and translates th
 3. **Pin the version selector, if the vendor has one.** SP1 and RISC Zero proofs start with a 4-byte selector of the verifier version. The adapter pins it, rejects proofs with another selector, and checks at deployment that it matches the vendor verifier (`Sp1Backend` reads `VERIFIER_HASH()`), so the adapter cannot be pointed at a router. A vendor without a selector needs no tag: the pinned address already fixes the version.
 4. **Be immutable, stateless and `view`.** The verifiers call it with `staticcall`.
 5. **Declare an honest `maxVerifyGas()`.** Measure a valid check through the adapter and leave a margin. A malformed proof can consume all of it, which is the most a caller then pays. For scale: one valid SP1 v6.1.0 Groth16 check of the D1 proof uses 237,595 gas through `NativeValuesZkVmVerifier` and `Sp1Backend` (`test_FlippedProofGasIsCapped`, Sepolia fork at block 12317755, forge 1.10.1), and `Sp1Backend` declares 1,000,000.
-6. **Check any extra pins itself.** Values the vendor verifier needs besides the program identifier (for example a VM configuration commitment, or a Jolt preprocessing object) are adapter immutables, or travel in `proof` and are checked against `programId` by the adapter.
+6. **Bind `publicValues` without unchecked `mod r` reduction.** ERC-8551 forbids reducing a commitment mod r unchecked. The vendor verifier hashes the exact bytes with at least 253 bits of the digest kept, or the adapter hashes them itself, or the adapter splits them into limbs that are each below the scalar field modulus r. Never pass `publicValues` to a verifier that reads them as field elements reduced mod r: two different claim digests congruent mod r would then verify with the same proof. SP1 v6.1.0 hashes the public values with SHA-256 and keeps 253 bits; RISC Zero takes `sha256(journal)`, which the adapter computes.
+7. **Check any extra pins itself.** Values the vendor verifier needs besides the program identifier (for example a VM configuration commitment, or a Jolt preprocessing object) are adapter immutables, or travel in `proof` and are checked against `programId` by the adapter.
 
 ### Steps
 
@@ -96,10 +97,10 @@ For any vendor:
 
 Adapters are immutable, so a vendor verifier with a soundness bug cannot be patched in place, and the router never lets a revoked model be registered again. A broken backend is retired and replaced by new instances, with the same steps for every proving system:
 
-1. **Revoke.** The router owner calls `revokeRoute(modelCommitment)` on the current router (R1) for each model whose verifier uses the broken backend. Those claims fail closed at once. Actions already pending in a consumer settle against the config of their own epoch, so they can no longer settle by proof and go to the consumer's fallback path after their deadline.
-2. **Deploy.** Deploy new instances of the existing code: an adapter pinned to the fixed vendor verifier, a verifier per affected model, and a new router (R2) with the same owner as R1. Register each affected model on R2 with `registerRoute`. Model commitments do not change, and neither do guest programs, unless the vendor requires new proofs.
-3. **Record.** Add R2 to `deployments/<chainId>.json`, mark the revoked routes on R1 with the reason (see the revocation policy), and run the fork tests against R2 with a real proof, including a proof that only the broken version accepts.
-4. **Repin.** Each consumer moves its pinned verifier address from R1 to R2 through its own timelocked config change. Its model commitment stays the same. Models whose backend was not affected stay on R1.
+1. **Revoke.** List every router whose routes reach the broken vendor verifier version, through any adapter instance (for D1 that is two routers: the content-only one and the action-bound one, each with its own `Sp1Backend` on SP1 v6.1.0). On each of those routers, the owner calls `revokeRoute(modelCommitment)` for each model whose verifier reaches it. Those claims fail closed at once. Actions already pending in a consumer settle against the config of their own epoch, so they can no longer settle by proof and go to the consumer's fallback path after their deadline.
+2. **Deploy.** For each affected router (R1), deploy one replacement router (R2) with the same owner, plus new instances of the existing code: an adapter pinned to the fixed vendor verifier and a verifier per affected model. Register each affected model on its R2 with `registerRoute`. One R2 cannot replace two routers, because a router holds one route per model. Model commitments do not change, and neither do guest programs, unless the vendor requires new proofs.
+3. **Record.** Add each R2 to `deployments/<chainId>.json` next to the R1 it replaces (one old/new pair per affected router), mark the revoked routes on each R1 with the reason (see the revocation policy), and run the fork tests against each R2 with a real proof, including a proof that only the broken version accepts.
+4. **Repin.** Each consumer moves its pinned verifier address from its R1 to the paired R2 through its own timelocked config change. Its model commitment stays the same. Models whose backend was not affected stay on R1.
 
 A new router is deployed only after a soundness break. Planned upgrades (for example a cheaper vendor version) never revoke: the old route stays live and consumers move when they choose.
 
@@ -149,6 +150,7 @@ Each binding needs a negative control (hard rule 1 in [AGENTS.md](../AGENTS.md))
 | One flipped proof byte | Fails, within the declared gas limit |
 | Other program identifier | Fails |
 | Changed public values | Fails |
+| Public values congruent mod r to the proven ones (`test_ProofBackendPublicValuesAreNotReducedModR`) | Fails |
 | Other or missing version selector (if the vendor has one) | Fails |
 | Adapter pointed at a vendor router or a verifier of another version | Deployment reverts |
 | Extra pins changed | Fails |

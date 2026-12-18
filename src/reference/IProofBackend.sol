@@ -6,7 +6,10 @@ pragma solidity ^0.8.20;
 /// @dev Every proving system, SP1 included, is reached through one adapter per vendor verifier version, so the
 ///      verifiers hold no vendor logic. An adapter MUST revert on every invalid proof, MUST be immutable code pinned to
 ///      one vendor verifier version (never a vendor router whose owner can add or change versions), and MUST be
-///      callable with STATICCALL. Values the vendor verifier needs besides `programId`, `publicValues` and `proof`
+///      callable with STATICCALL. An adapter MUST bind `publicValues` without unchecked `mod r` reduction (ERC-8551):
+///      the vendor verifier either hashes the exact bytes into its public input with at least 253 bits of the digest
+///      kept, or the adapter does so itself, or the adapter splits the bytes into limbs that are each below the scalar
+///      field modulus r. It MUST never read `publicValues` as field elements reduced mod r. Values the vendor verifier needs besides `programId`, `publicValues` and `proof`
 ///      (a proof version selector, a VM configuration commitment, preprocessing data) are adapter immutables or travel
 ///      inside `proof`, where the adapter binds them to `programId`.
 interface IProofBackend {

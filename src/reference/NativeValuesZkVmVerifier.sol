@@ -15,8 +15,8 @@ import {IProofBackend, callProofBackend, readProofGasLimit} from "./IProofBacken
 ///      recommended form is `keccak256(abi.encode(systemId, innerVerifierCommitment, nativeModelCommitment,
 ///      pinnedFilesHash))`. `context` comes from `evidence`, which the proof does not cover, so the adapter accepts only
 ///      `context == 0` (content-addressed claims). Action-bound claims must bind the action inside `inputCommitment`
-///      or use `ZkVmWrappedVerifier`. The backend's vendor verifier hashes `publicValues` into its own public input, so `claimDigest`
-///      never enters a scalar field unchecked. The proof goes to a pinned `IProofBackend`, which applies any
+///      or use `ZkVmWrappedVerifier`. `IProofBackend` requires every adapter to bind `publicValues` without unchecked
+///      `mod r` reduction (a hash with at least 253 bits, or limbs below r). The proof goes to a pinned `IProofBackend`, which applies any
 ///      hashing its vendor verifier needs. Forwards at most `proofGasLimit` gas (declared by the backend) and reverts
 ///      with `InsufficientProofGas` when a failed call may have been starved of gas (see `ZkVmWrappedVerifier`).
 contract NativeValuesZkVmVerifier is IInferenceVerifier {

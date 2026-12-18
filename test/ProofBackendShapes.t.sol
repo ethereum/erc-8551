@@ -176,6 +176,34 @@ contract ProofBackendShapesTest is TestBase {
         else assertTrue(!ok && cls == AssuranceClass.Unverified, why);
     }
 
+    /// @notice Negative control for the `mod r` rule: public values whose output word is congruent mod r to the proven
+    ///         one (BN254 scalar field) fail, because the adapter binds the exact bytes through SHA-256.
+    function test_ProofBackendPublicValuesAreNotReducedModR() public {
+        uint256 r = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
+        MockRiscZeroVerifier r0 = new MockRiscZeroVerifier(R0_SELECTOR);
+        RiscZeroShapeBackend b = new RiscZeroShapeBackend(r0, R0_SELECTOR, 1_000_000);
+        Claim memory c = _nativeClaim();
+        bytes memory seal = abi.encodePacked(R0_SELECTOR, bytes28(keccak256("seal")));
+        r0.allow(seal, PROGRAM, sha256(c.publicValues));
+        NativeValuesZkVmVerifier nv = _native(b, PROGRAM);
+        _check(nv, c.digest, abi.encode(c.publicValues, bytes32(0), seal), true, "proven public values verify");
+
+        uint256 w = uint256(keccak256("out"));
+        bytes32 congruent = bytes32(w >= r ? w - r : w + r);
+        assertTrue(uint256(congruent) % r == w % r && congruent != keccak256("out"), "congruent mod r, not equal");
+        bytes memory pv = abi.encode(NATIVE_MODEL, NATIVE_POLICY, keccak256("in"), congruent);
+        bytes32 digest = InferenceClaims.hashClaim(
+            InferenceClaim({
+                modelCommitment: MODEL,
+                inputCommitment: keccak256("in"),
+                outputCommitment: congruent,
+                policyCommitment: POLICY,
+                context: bytes32(0)
+            })
+        );
+        _check(nv, digest, abi.encode(pv, bytes32(0), seal), false, "output congruent mod r fails");
+    }
+
     /// @notice RISC Zero shape: valid seal verifies; flipped seal, other image ID, changed journal, other selector,
     ///         and a journal digest other than sha256 fail.
     function test_RiscZeroShapeBackendNeedsNoVerifierChange() public {
