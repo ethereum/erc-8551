@@ -23,6 +23,10 @@
       "make a revoked route verify again",
       "make a claim about one model verify through another model's route"
     ],
+    "revocationPolicy": "The owner revokes a route only when the verifier behind it can accept a false claim: a published soundness advisory for the pinned vendor verifier version, adapter, verifier or guest program, or a demonstrated forgery. It never revokes to deprecate a version or to push consumers to upgrade. Each revocation is recorded in revocations with its reason and the replacement router (docs/EXTENDING_PROOF_SYSTEMS.md, Retiring a backend).",
+    "trustModels": "Delegated: a consumer pins this router and a model commitment, and accepts the owner as a liveness-only admin that can stop a broken backend at once. Self-custody: a consumer pins the version-specific verifier directly; no owner can affect it, and it watches vendor advisories and acts through its own timelock.",
+    "afterSoundnessBreak": "Revoke the affected routes here, then deploy new instances of the adapter and verifiers and a new router with the same owner, and register the same model commitments there. Consumers repin from this router to the new one through their own config delay.",
+    "revocations": [],
     "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay.",
     "supportedAssuranceClasses": "Union of every registered route's mask; it does not shrink when a route is revoked.",
     "routes": [

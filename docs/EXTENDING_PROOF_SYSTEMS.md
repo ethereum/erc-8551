@@ -38,7 +38,7 @@ Deployed verifiers, adapters, routes and the consumers using them keep working u
 | --- | --- | --- |
 | A new inner prover (for example another inference prover) run inside a zkVM that has an adapter | None | Verifier, route |
 | A new model or policy for an existing prover | None | Verifier, route |
-| A new version of a vendor verifier (for example after a security fix) | None if the adapter contract fits it | Adapter, verifier per model, route (see "Model commitments, routes and proving systems") |
+| A new version of a vendor verifier (for example after a security fix) | None: new instances of the same adapter and verifier code | Adapter, verifier per model, and after a soundness break a new router (see "Retiring a backend") |
 | A new proving system with an on-chain verifier | One adapter contract | Adapter (shared by all its models), verifier per model, route |
 | A prover with its own on-chain verifier for the claim, no zkVM | A new `IInferenceVerifier` contract | That contract, route |
 
@@ -94,21 +94,48 @@ For any vendor:
 
 ## Retiring a backend
 
-Adapters are immutable, so a vendor verifier with a soundness bug cannot be patched in place. It is retired instead, with the same steps for every proving system:
+Adapters are immutable, so a vendor verifier with a soundness bug cannot be patched in place, and the router never lets a revoked model be registered again. A broken backend is retired and replaced by new instances, with the same steps for every proving system:
 
-1. Router consumers: the router owner calls `revokeRoute(modelCommitment)` for each model that uses the adapter. The route fails closed for good.
-2. Consumers that pin a verifier directly move to a new verifier through their own timelocked config change. They stay exposed until the change activates, so the soundness descriptor states this.
-3. A new adapter for the fixed vendor version, and new verifiers on it, take over (see the next section for how they get a route).
+1. **Revoke.** The router owner calls `revokeRoute(modelCommitment)` on the current router (R1) for each model whose verifier uses the broken backend. Those claims fail closed at once. Actions already pending in a consumer settle against the config of their own epoch, so they can no longer settle by proof and go to the consumer's fallback path after their deadline.
+2. **Deploy.** Deploy new instances of the existing code: an adapter pinned to the fixed vendor verifier, a verifier per affected model, and a new router (R2) with the same owner as R1. Register each affected model on R2 with `registerRoute`. Model commitments do not change, and neither do guest programs, unless the vendor requires new proofs.
+3. **Record.** Add R2 to `deployments/<chainId>.json`, mark the revoked routes on R1 with the reason (see the revocation policy), and run the fork tests against R2 with a real proof, including a proof that only the broken version accepts.
+4. **Repin.** Each consumer moves its pinned verifier address from R1 to R2 through its own timelocked config change. Its model commitment stays the same. Models whose backend was not affected stay on R1.
+
+A new router is deployed only after a soundness break. Planned upgrades (for example a cheaper vendor version) never revoke: the old route stays live and consumers move when they choose.
+
+A guest program bug that changes the program key is handled the same way: revoke on R1, then deploy the fixed verifier behind a new router.
+
+### Revocation policy
+
+The router owner revokes a route only when the verifier behind it can accept a false claim:
+
+- a published soundness advisory for the pinned vendor verifier version, adapter, verifier or guest program; or
+- a demonstrated forgery: a proof that verifies a claim it must not verify.
+
+The owner never revokes to deprecate a version or to push consumers to upgrade. Every revocation is recorded in `deployments/<chainId>.json` with the reason, the advisory or forgery reference, and the replacement router, if any.
+
+A revocation removes the router's endorsement. It does not change or remove the revoked verifier, which stays deployed and immutable.
+
+### Two trust models for consumers
+
+| | Delegated: pin the router | Self-custody: pin a verifier directly |
+| --- | --- | --- |
+| What the consumer pins | Router address and model commitment | The version-specific verifier and model commitment |
+| Who can stop a broken backend | The router owner, at once, through `revokeRoute` | Only the consumer, through its own timelocked config change; it is exposed until the change activates |
+| What the owner can do to the consumer | Make its claims fail (liveness), never make a false claim pass | Nothing |
+| Duty of the consumer | Check `routeOf(model)` before pinning, and follow migrations to a new router | Watch vendor advisories and act on them itself |
+
+A consumer that disagrees with a revocation can move from the router to the revoked verifier directly, through its own timelock. That verifier is unchanged, but the consumer then accepts the risk the revocation flagged, and its actions fall back to review until the change activates.
 
 ## Model commitments, routes and proving systems
 
-The consumer picks the proving system. It does so by pinning a model commitment, and through a router, the route for that commitment fixes one verifier and one adapter.
+The consumer picks the proving system. It does so by pinning a router and a model commitment, and the route for that commitment fixes one verifier and one adapter.
 
-The recommended model commitment names the inner verifier as built for one proving system, because `innerVerifierCommitment` covers that build. For D1 it is `keccak256(abi.encodePacked(cpv.elf SP1 program key, FlashProve build hash))` (`deployments/11155111.json`). So:
+The recommended model commitment names the inner verifier as built for one proving system, because `innerVerifierCommitment` covers that build. For D1 it is `keccak256(abi.encodePacked(cpv.elf SP1 program key, FlashProve build hash))` (`deployments/11155111.json`). The model commitment does not name the outer program or the vendor verifier version: the route does (router, then verifier, then adapter). So:
 
 - **A new inner prover** has its own `systemId`, so its model commitment and route never collide with an existing one.
 - **The same inner prover on another proving system** is a new build with a new program identifier, so it gets a new `innerVerifierCommitment`, a new model commitment and a new route. A consumer moves to it by changing its pinned model commitment, through its own config delay. One router can hold both, one route each.
-- **A new vendor verifier version for the same guest program** keeps the program identifier when the vendor keeps it across versions, and with it the model commitment. Routes are set once and a revoked route never comes back, so the new adapter and verifier cannot take over that model's route on the same router. Either deploy a new router, or include the outer program and the vendor verifier version in `innerVerifierCommitment` when defining a model, so a version change yields a new model commitment.
+- **A new vendor verifier version for the same guest program** keeps the model commitment. Routes are set once, so after a soundness break the fixed version gets a new router (see "Retiring a backend").
 
 The same rule separates content-only and action-bound routes for one model: they need separate routers ([`script/DeployActionBoundD1.s.sol`](../script/DeployActionBoundD1.s.sol) deploys its own).
 
