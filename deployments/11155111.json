@@ -29,7 +29,7 @@
     "trustModels": "Delegated: a consumer pins this router and a model commitment. On this router the owner can only stop claims (revoke a broken backend at once), never make a false one pass; moving to any new router is a new trust decision, checked as in docs/EXTENDING_PROOF_SYSTEMS.md (Checking a new router). Self-custody: a consumer pins the version-specific verifier directly; no owner can affect it, and it watches vendor advisories and acts through its own timelock.",
     "afterSoundnessBreak": "Revoke the affected routes on every router whose routes reach the broken vendor verifier version (for D1: this router and the action-bound router in actionBound). For each affected router, deploy one replacement router with the same owner, new instances of the adapter and verifiers, and register the same model commitments there. Record each old/new router pair in revocations. Consumers repin from their router to its replacement through their own config delay.",
     "status": "current",
-    "plannedUpgrades": "A new router for a new vendor verifier version without a soundness break, never revoking this one: only when the prover no longer produces proofs for the pinned version or the new version saves at least upgradeGasThreshold gas per verification. Pending upgrades are batched into one router. Each model has exactly one current router; older ones are superseded but stay live.",
+    "plannedUpgrades": "A new router for a new vendor verifier version without a soundness break, never revoking this one: only when the prover no longer produces proofs for the pinned version or the new version saves at least upgradeGasThreshold gas per verification. Pending upgrades are batched into one router. Each model has exactly one current router per context scope (content or action); older ones are superseded but stay live.",
     "upgradeGasThreshold": null,
     "revocations": [],
     "notEnforcedOnChain": "That each sub-verifier is immutable (not an upgradeable proxy or an EIP-7702 delegated account) is an owner duty. Consumers should read routeOf(modelCommitment) before pinning a model, check that the route is live and that its assuranceMask shares a class with their allowed mask, and treat the owner as an admin outside their own config delay. A consumer moving to a new router (after a break or for a planned upgrade) trusts the owner's registrations there and checks the route, verifier, backend and vendor verifier against this file before its config change activates.",
@@ -41,7 +41,8 @@
         "assuranceMask": 4,
         "registrationTx": "0x773d8da68602e9b1c5c13903db96648899e6ad671129247020f147ee43570c21"
       }
-    ]
+    ],
+    "contextScope": "content"
   },
   "verifiers": [
     {
@@ -102,7 +103,70 @@
       "inputEncoding": "keccak256(abi.encodePacked(uint32 T, uint32 r, uint32 e, tokens[0..r], tokens[e+1..T-1])), tokens as uint32 big-endian",
       "outputEncoding": "keccak256(abi.encodePacked(tokens[r+1..e])) as uint32 big-endian: the checked reply including its end token, so it binds the reply length",
       "context": "taken from evidence and must be bytes32(0): the proof does not cover it, so only content-addressed claims verify (ERC-8551 rule 4)",
-      "route": "Registered in the router below for its modelCommitment; also callable directly with evidence abi.encode(bytes publicValues, bytes32 context, bytes proof)."
+      "route": "Registered in the router below for its modelCommitment; also callable directly with evidence abi.encode(bytes publicValues, bytes32 context, bytes proof).",
+      "contextScope": "content"
+    },
+    {
+      "verifier": "0x30d1e9902Bf516D4d6594Aa60818cc890BE321A2",
+      "deploymentTx": "0xbb62eb498c581d60dd46421cd6d913d9a687148ee98749fba00612016663e6b3",
+      "contract": "ZkVmWrappedVerifier",
+      "contextScope": "action",
+      "assuranceClass": "WrappedValidityProof",
+      "systemId": "FlashProve@9e2bdd8ff5bf9c62f18263d7dac189b0400b260c",
+      "innerVerifierCommitment": "0x5f951aca6a207829e95a5df5e359de9cfd7de21b1216f8b10bbbe61465f7bd51",
+      "innerVerifierCommitmentPreimage": "keccak256(abi.encodePacked(cpv.elf SP1 vkey 0x0032ad7a51a8922fc790fabf528bb891d1653e5ab03e1f91955e8ffbc5369093, FlashProve build hash ascii 6a36af9eb061f997fd1ef5b8a467b5a421e414854dd5063fd627ff4fc469c0d3)); cpv.elf sha256 b61e2472261c3de6c944b4617627877cb0a343a3610d1046223e4f761003d30a",
+      "outerProgramVKey": "0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce",
+      "outerProgram": "viag-flashprove-wrapper guest viag-agg, wrapped-digest build: it runs the same FlashProve verifier as the default build and commits abi.encode(claimDigest) with the context passed as --extra hashed in. Its ELF hash is not recorded here; the program key pins it.",
+      "backend": {
+        "address": "0xd9c15554EF33E7c1586b02f6bEa3545a4f579458",
+        "deploymentTx": "0x730a13e502fb4d58ffe4f400d67f586ef960f9fd2e356c7bbffdf668266f7731",
+        "contract": "Sp1Backend",
+        "maxVerifyGas": 1000000,
+        "verifier": "0xb69f2584CBcFf99a58C4e7002E8b89Af54a6f4e2",
+        "proofSystem": "SP1 Groth16 BN254",
+        "version": "SP1 6.10.0 prover, circuit v6.1.0 (proof selector 0x4388a21c)",
+        "proofSelector": "0x4388a21c",
+        "pinnedDirectly": "Called directly, not through SP1's gateway 0x397A5f7f3dBd538f23DE225B51f532c34448dA9B, which routes by the proof's first 4 bytes and whose owner (EOA 0xBaB2c2aF5b91695e65955DA60d63aD1b2aE81126) can add routes. Read-only check at Sepolia block 12317752: 6,741 bytes of code, empty EIP-1967 implementation, admin and beacon slots, no owner(), VERSION() v6.1.0, no SSTORE, DELEGATECALL or SELFDESTRUCT opcode in a linear bytecode scan (a heuristic). Sp1Backend checks at deployment that its pinned selector equals the verifier's VERIFIER_HASH(), so it cannot point at the gateway.",
+        "pauseOwner": "none",
+        "sharedBy": "Only this verifier, on the action-bound router. Same pins as the content-only router's Sp1Backend, so a soundness break in SP1 v6.1.0 affects both routers"
+      },
+      "trustedSetup": "SP1 v6 Groth16 circuit trusted setup (Succinct). Whether FlashProve relies on any setup was not checked for this descriptor.",
+      "statedSoundness": "FlashProve result line of the accepted call: bits=128 least-round=128.00 least-round-without-work=96.23 work=32 (Sekisho Sepolia D1 stage journals, FlashProve 9e2bdd8). SP1 states no single soundness figure for the recursion and Groth16 wrap.",
+      "modelCommitment": {
+        "value": "0x8d929155f5a0cea470b0fa5ed90b3c45e276a8e11048b1b2fe312402f2f31a56",
+        "formula": "keccak256(abi.encode(systemIdHash, innerVerifierCommitment, nativeModelCommitment, pinnedFilesHash))",
+        "systemIdHash": "0x3924290b49b7562d35d1712caa914d7056bd978e6f676b235627433441caf0fe",
+        "nativeModelCommitment": "0xc7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46 (FlashProve commitment ID of the Maverick weights used by Sekisho)",
+        "pinnedFilesHash": "keccak256(abi.encodePacked(sha256(ivk/key.bin), sha256(ivk/leaf/0.bin)))",
+        "pinnedFiles": [
+          "ivk/key.bin sha256 178d8814def56f88fae45f273c7f70152dac887ddc9075b6aca2f895c24c7c38",
+          "ivk/leaf/0.bin sha256 e9dea311bb78bba70e6ec5db0196d5c4eba57498b0e8e4321d313025896c8dd0"
+        ]
+      },
+      "policyCommitment": {
+        "value": "0x5408c13f4a3819f1219d50f8ad4a90567b1ab124e1a9058c3e2aa73466734963",
+        "formula": "keccak256(abi.encode(configHash, rulesTag))",
+        "configHash": "0x11892b6a01455f55b89df1d5bf327d7560faca10530fbbb393b6841332f24224 (keccak256 over uint64 big-endian length then bytes of cfg/policy.txt, cfg/KL.bin, cfg/layout.txt)",
+        "rulesTag": "0xaabb08078f4109924b312277c13f707916a451ea892f002db7b5dd48875dcdd8 = keccak256(\"flashprove exact-match sh=8 sT=4 F=24 bits=128 record=1 e<T\")",
+        "covers": [
+          "policy.txt",
+          "KL.bin",
+          "layout.txt",
+          "exact-match policy",
+          "sh=8",
+          "sT=4",
+          "F=24",
+          "bits=128",
+          "record=1",
+          "e < T",
+          "Sekisho checks A1 to A12"
+        ]
+      },
+      "inputEncoding": "keccak256(abi.encodePacked(uint32 T, uint32 r, uint32 e, tokens[0..r], tokens[e+1..T-1])), tokens as uint32 big-endian",
+      "outputEncoding": "keccak256(abi.encodePacked(tokens[r+1..e])) as uint32 big-endian: the checked reply including its end token, so it binds the reply length",
+      "context": "actionContext(consumer, actionId), rebuilt by the verifier from evidence with block.chainid; the proof fixes it, so a proof for one action, consumer or chain verifies for no other (docs/CONTEXT_BINDING.md). A zero context never verifies.",
+      "pinsModelAndPolicy": "No: the verifier checks only that the proven digest equals the caller's claimDigest. The model and policy commitments above are the ones the guest hashes into the digest; consumers pin the model commitment themselves.",
+      "route": "Registered in the action-bound router (actionBound.addresses.router) for its modelCommitment; also callable directly with evidence abi.encode(bytes32 modelCommitment, bytes32 inputCommitment, bytes32 outputCommitment, bytes32 policyCommitment, address consumer, bytes32 actionId, bytes proof)."
     }
   ],
   "deployment": {
@@ -134,18 +198,34 @@
         "deploymentTx": "0xc2760ab94cc6f5fd2497079181737927b7fdb1b2cb503fff111cc232a2efe975",
         "contract": "InferenceVerifierRouter",
         "owner": "0x272ED927e2c570fc20737aa6A14269DD5eA904E5",
-        "status": "current"
+        "status": "current",
+        "contextScope": "action",
+        "evidence": "abi.encode(InferenceClaim claim, bytes subEvidence); the router rebuilds claimDigest from claim, fails on a mismatch, and forwards subEvidence to routes[claim.modelCommitment]",
+        "ownerCan": [
+          "register a route for a model commitment that has never been routed",
+          "revoke a live route, which then fails closed for good (a liveness risk for consumers of that model)"
+        ],
+        "ownerCannot": [
+          "replace or re-register a route for a model that was ever routed",
+          "make a revoked route verify again",
+          "make a claim about one model verify through another model's route"
+        ],
+        "revocationPolicy": "Same as the content-only router (router.revocationPolicy).",
+        "upgradeGasThreshold": null,
+        "revocations": []
       },
       "verifier": {
         "address": "0x30d1e9902Bf516D4d6594Aa60818cc890BE321A2",
         "deploymentTx": "0xbb62eb498c581d60dd46421cd6d913d9a687148ee98749fba00612016663e6b3",
         "contract": "ZkVmWrappedVerifier",
-        "programId": "0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce"
+        "programId": "0x00497069301beb67bbd4ae8017e3cdf76cfd2d87fb91d60d4959137ab45329ce",
+        "descriptor": "verifiers[1]"
       },
       "route": {
         "modelCommitment": "0x8d929155f5a0cea470b0fa5ed90b3c45e276a8e11048b1b2fe312402f2f31a56",
         "assuranceMask": 4,
-        "registrationTx": "0xed6e67a1ba52c9818c191d0608538b9e86174a0b13348d93c4f4bb426870d6a3"
+        "registrationTx": "0xed6e67a1ba52c9818c191d0608538b9e86174a0b13348d93c4f4bb426870d6a3",
+        "verifier": "0x30d1e9902Bf516D4d6594Aa60818cc890BE321A2 (ZkVmWrappedVerifier, verifiers[1])"
       },
       "log": {
         "address": "0xF43975932cfc1F6cA36FA2504C9D6547C110100e",

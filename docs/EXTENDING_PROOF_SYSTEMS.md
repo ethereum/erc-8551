@@ -110,7 +110,7 @@ A planned upgrade is a new vendor verifier version with no soundness break behin
 
 1. **Only for a concrete reason.** Deploy an upgrade router only when a prover the guest needs no longer produces proofs for the pinned version, or when the new version saves at least the gas threshold the owner publishes in `deployments/<chainId>.json`. Batch pending upgrades into one router, so routers stay few.
 2. **Deploy and register.** New adapter instance pinned to the new version, a verifier per model, and a new router with the same owner. Register the same model commitments there.
-3. **Mark one router as current.** In `deployments/<chainId>.json` each model has exactly one router with status `current`. Older routers for that model are `superseded`: still live, still endorsed, and revoked only under the revocation policy.
+3. **Mark one router as current.** In `deployments/<chainId>.json` each model has exactly one router with status `current` per context scope (`content` or `action`, as in the soundness descriptor), because a content-only route and an action-bound route for the same model need separate routers. Older routers for that model are `superseded`: still live, still endorsed, and revoked only under the revocation policy.
 4. **Consumers move when they choose**, through their own timelock, after checking the new router.
 
 ### Checking a new router
